@@ -133,6 +133,18 @@ export class JobsService implements OnApplicationBootstrap {
             'PRO new-item alerts skipped: no newly created items',
           );
         }
+
+        // Reintenta avisos que fallaron antes (p. ej. sin municipio) y ya se pueden enviar.
+        const retry =
+          await this.notificationsService.retryUnsentProNewItemNotifications(
+            20,
+          );
+        proAlertResults.push(...retry.results);
+        if (retry.attempted > 0) {
+          this.logger.log(
+            `PRO retry attempted=${retry.attempted}, deliveries=${retry.sent}`,
+          );
+        }
       }
 
       return {

@@ -771,6 +771,12 @@ export type UpcomingDelivery = {
   emailRecipients: number;
   smsRecipients: number;
   note: string;
+  /** Último error registrado en delivery_logs para este aviso. */
+  lastErrorCode?: string | null;
+  lastErrorAt?: string | null;
+  lastErrorNote?: string | null;
+  /** Si ahora mismo no se puede enviar (p. ej. falta municipio). */
+  blockedReason?: string | null;
 };
 
 export type SmsOpsSnapshot = {

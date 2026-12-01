@@ -72,6 +72,8 @@ export function describeProNotifyTrigger(trigger: string | undefined): string {
       return 'Manual: un admin forzó el reenvío.';
     case 'cron_reminder':
       return 'Automático: tarea diaria de recordatorios (08:00).';
+    case 'cron_retry_pending':
+      return 'Automático: reintento de un aviso PRO que falló antes (p. ej. sin municipio) y ya se puede enviar.';
     case 'admin_simulation':
       return 'Prueba: simulación lanzada desde el backoffice.';
     case 'pro_sms_confirmation':
@@ -80,6 +82,37 @@ export function describeProNotifyTrigger(trigger: string | undefined): string {
       return 'Email transaccional (compra, cuenta, baja…).';
     default:
       return '';
+  }
+}
+
+/** Motivo legible cuando un aviso PRO no se envía. */
+export function describeProNotifySkipReason(
+  reason: string | undefined,
+): string {
+  switch (reason) {
+    case 'brevo_not_configured':
+      return 'Brevo no configurado o avisos PRO desactivados (BREVO_API_KEY / BREVO_PRO_ALERTS_ENABLED).';
+    case 'amendment_excluded':
+      return 'Es una corrección (esmena): no se avisa.';
+    case 'not_official_publication_announcement':
+      return 'El título no es un anuncio oficial de inicio de procedimiento.';
+    case 'not_pending_alert':
+      return 'La promoción ya no está como alerta pendiente.';
+    case 'not_published':
+      return 'La promoción no está publicada.';
+    case 'already_sent':
+      return 'Este aviso ya se envió antes.';
+    case 'not_found':
+      return 'Promoción no encontrada.';
+    case 'missing_location_or_template':
+    case 'missing_location':
+      return 'Falta municipio/provincia o la plantilla está desactivada.';
+    case 'no_pro_users':
+      return 'No hay usuarios PRO activos con el email verificado.';
+    case 'brevo_delivery_failed':
+      return 'Brevo rechazó todos los envíos.';
+    default:
+      return reason ? `No enviado: ${reason}` : 'No enviado.';
   }
 }
 
@@ -135,6 +168,7 @@ export type ProNotifyTrigger =
   | 'admin_send_single'
   | 'admin_force_resend'
   | 'cron_reminder'
+  | 'cron_retry_pending'
   | 'admin_simulation'
   | 'unknown';
 
@@ -339,6 +373,10 @@ export class NotificationsService {
       emailRecipients: number;
       smsRecipients: number;
       note: string;
+      lastErrorCode: string | null;
+      lastErrorAt: string | null;
+      lastErrorNote: string | null;
+      blockedReason: string | null;
     }>;
   }> {
     const [proUsers, proSmsUsers, pending, publications] = await Promise.all([
@@ -455,6 +493,10 @@ export class NotificationsService {
       emailRecipients: number;
       smsRecipients: number;
       note: string;
+      lastErrorCode: string | null;
+      lastErrorAt: string | null;
+      lastErrorNote: string | null;
+      blockedReason: string | null;
     }> = [];
 
     const pushItem = (input: {
@@ -471,14 +513,17 @@ export class NotificationsService {
     }) => {
       const channels: Array<'email' | 'sms'> = ['email'];
       if (PRO_SMS_KINDS.has(input.kind)) channels.push('sms');
+      const location = formatLocation({
+        municipality: input.municipality,
+        province: input.province,
+      });
+      const blockedReason =
+        input.state === 'ready' && !location ? 'missing_location' : null;
       items.push({
         id: `${input.kind}:${input.promotionId}`,
         promotionId: input.promotionId,
         title: input.title,
-        location: formatLocation({
-          municipality: input.municipality,
-          province: input.province,
-        }),
+        location,
         kind: input.kind,
         channels,
         state: input.state,
@@ -489,7 +534,13 @@ export class NotificationsService {
           : null,
         emailRecipients,
         smsRecipients: channels.includes('sms') ? smsRecipients : 0,
-        note: input.note,
+        note: blockedReason
+          ? 'Bloqueado: falta municipio/provincia. Se reintentará automáticamente cuando se rellene.'
+          : input.note,
+        lastErrorCode: null,
+        lastErrorAt: null,
+        lastErrorNote: null,
+        blockedReason,
       });
     };
 
@@ -654,11 +705,83 @@ export class NotificationsService {
       return true;
     });
 
+    const sliced = deduped.slice(0, Math.min(limit, 100));
+    await this.attachUpcomingAttemptFailures(sliced);
+
     return {
       emailRecipients,
       smsRecipients,
-      items: deduped.slice(0, Math.min(limit, 100)),
+      items: sliced,
     };
+  }
+
+  private async attachUpcomingAttemptFailures(
+    items: Array<{
+      promotionId: string;
+      kind: ProNotifyKind;
+      state: 'ready' | 'scheduled' | 'missed';
+      location: string;
+      note: string;
+      lastErrorCode: string | null;
+      lastErrorAt: string | null;
+      lastErrorNote: string | null;
+      blockedReason: string | null;
+    }>,
+  ) {
+    if (items.length === 0) return;
+    const sourceRefs = items.map(
+      (item) => `pro_alert:${item.kind}:${item.promotionId}`,
+    );
+    const rows = await this.prisma.deliveryLog.findMany({
+      where: {
+        sourceRef: { in: sourceRefs },
+        status: { in: ['failed', 'skipped'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 300,
+      select: {
+        sourceRef: true,
+        errorCode: true,
+        errorDetail: true,
+        createdAt: true,
+      },
+    });
+
+    const latestByRef = new Map<
+      string,
+      { errorCode: string | null; createdAt: Date; detail: string | null }
+    >();
+    for (const row of rows) {
+      if (!row.sourceRef || latestByRef.has(row.sourceRef)) continue;
+      const detail =
+        typeof row.errorDetail === 'string'
+          ? row.errorDetail
+          : row.errorDetail == null
+            ? null
+            : JSON.stringify(row.errorDetail).slice(0, 280);
+      latestByRef.set(row.sourceRef, {
+        errorCode: row.errorCode,
+        createdAt: row.createdAt,
+        detail,
+      });
+    }
+
+    for (const item of items) {
+      const latest = latestByRef.get(
+        `pro_alert:${item.kind}:${item.promotionId}`,
+      );
+      if (!latest) continue;
+      const code = latest.errorCode || 'FAILED';
+      const reasonKey = code.toLowerCase();
+      const label =
+        describeProNotifySkipReason(reasonKey) || latest.detail || code;
+      item.lastErrorCode = code;
+      item.lastErrorAt = latest.createdAt.toISOString();
+      item.lastErrorNote = label;
+      if (item.state === 'ready' && !item.blockedReason) {
+        item.note = `Pendiente tras un intento fallido (${label}). Se reintenta solo si ya se puede enviar; también puedes usar «Enviar ahora».`;
+      }
+    }
   }
 
   getAlertsPageUrl() {
@@ -862,6 +985,116 @@ export class NotificationsService {
     return { sent, results };
   }
 
+  /**
+   * Reintenta avisos new_alert / new_publication que aún no tienen
+   * published_post "sent" y ya tienen ubicación (p. ej. municipio rellenado después).
+   */
+  async retryUnsentProNewItemNotifications(limit = 20): Promise<{
+    sent: number;
+    attempted: number;
+    results: NotifyResult[];
+  }> {
+    if (!this.isProAlertsConfigured()) {
+      this.logger.warn(
+        'PRO retry skipped: brevo_not_configured (missing BREVO_API_KEY or BREVO_PRO_ALERTS_ENABLED=true)',
+      );
+      return { sent: 0, attempted: 0, results: [] };
+    }
+
+    const [pendingAlerts, publications] = await Promise.all([
+      this.prisma.promotion.findMany({
+        where: { status: 'pending_review' },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 100,
+        select: {
+          id: true,
+          title: true,
+          municipality: true,
+          province: true,
+        },
+      }),
+      this.prisma.promotion.findMany({
+        where: {
+          status: { in: ['published_unreviewed', 'published_reviewed'] },
+          createdAt: { gte: new Date(Date.now() - 21 * 24 * 60 * 60 * 1000) },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+        select: {
+          id: true,
+          title: true,
+          municipality: true,
+          province: true,
+        },
+      }),
+    ]);
+
+    const candidates: Array<{
+      id: string;
+      kind: ProNotifyKind;
+      title: string;
+    }> = [];
+    for (const alert of pendingAlerts) {
+      if (isAmendmentPublication(alert.title)) continue;
+      if (!formatLocation(alert)) continue;
+      candidates.push({ id: alert.id, kind: 'new_alert', title: alert.title });
+    }
+    for (const publication of publications) {
+      if (isAmendmentPublication(publication.title)) continue;
+      if (!isOfficialProcedureStartAnnouncement(publication.title)) continue;
+      if (!formatLocation(publication)) continue;
+      candidates.push({
+        id: publication.id,
+        kind: 'new_publication',
+        title: publication.title,
+      });
+    }
+
+    if (candidates.length === 0) {
+      return { sent: 0, attempted: 0, results: [] };
+    }
+
+    const sentPosts = await this.prisma.publishedPost.findMany({
+      where: {
+        sourceId: { in: candidates.map((row) => row.id) },
+        audience: AudienceType.pro,
+        channel: 'brevo',
+        status: 'sent',
+        sourceKind: {
+          in: [
+            PRO_NOTIFY_SOURCE_KIND.new_alert,
+            PRO_NOTIFY_SOURCE_KIND.new_publication,
+          ],
+        },
+      },
+      select: { sourceId: true, sourceKind: true },
+    });
+    const sentKeys = new Set(
+      sentPosts.map((row) => `${row.sourceKind}:${row.sourceId}`),
+    );
+
+    const toRetry = candidates
+      .filter(
+        (row) => !sentKeys.has(`${PRO_NOTIFY_SOURCE_KIND[row.kind]}:${row.id}`),
+      )
+      .slice(0, Math.max(1, Math.min(limit, 40)));
+
+    const results: NotifyResult[] = [];
+    let sent = 0;
+    for (const row of toRetry) {
+      const result = await this.notifyProEvent(row.id, row.kind, {
+        trigger: 'cron_retry_pending',
+      });
+      results.push(result);
+      if (!result.skipped) sent += result.sent;
+    }
+
+    this.logger.log(
+      `PRO retry pending: attempted=${toRetry.length}, sentDeliveries=${sent}`,
+    );
+    return { sent, attempted: toRetry.length, results };
+  }
+
   private async notifyProEvent(
     promotionId: string,
     kind: ProNotifyKind,
@@ -872,14 +1105,16 @@ export class NotificationsService {
       trigger?: ProNotifyTrigger;
     } = {},
   ): Promise<NotifyResult> {
+    const trigger = options.trigger ?? 'unknown';
+
     if (!this.isProAlertsConfigured()) {
-      return {
-        skipped: true,
-        reason: 'brevo_not_configured',
-        sent: 0,
+      return this.finishSkippedProEvent({
         promotionId,
         kind,
-      };
+        reason: 'brevo_not_configured',
+        trigger,
+        simulate: options.simulate,
+      });
     }
 
     const promotion = await this.prisma.promotion.findUnique({
@@ -897,18 +1132,24 @@ export class NotificationsService {
     });
 
     if (!promotion) {
-      return { skipped: true, reason: 'not_found', sent: 0, promotionId, kind };
+      return this.finishSkippedProEvent({
+        promotionId,
+        kind,
+        reason: 'not_found',
+        trigger,
+        simulate: options.simulate,
+      });
     }
 
     if (isAmendmentPublication(promotion.title)) {
-      return {
-        skipped: true,
-        reason: 'amendment_excluded',
-        sent: 0,
+      return this.finishSkippedProEvent({
         promotionId,
-        title: promotion.title,
         kind,
-      };
+        title: promotion.title,
+        reason: 'amendment_excluded',
+        trigger,
+        simulate: options.simulate,
+      });
     }
 
     if (
@@ -917,25 +1158,26 @@ export class NotificationsService {
       !options.simulate &&
       !isOfficialProcedureStartAnnouncement(promotion.title)
     ) {
-      return {
-        skipped: true,
-        reason: 'not_official_publication_announcement',
-        sent: 0,
+      return this.finishSkippedProEvent({
         promotionId,
-        title: promotion.title,
         kind,
-      };
+        title: promotion.title,
+        reason: 'not_official_publication_announcement',
+        trigger,
+        simulate: options.simulate,
+      });
     }
 
     if (!options.simulate) {
       if (kind === 'new_alert' && promotion.status !== 'pending_review') {
-        return {
-          skipped: true,
-          reason: 'not_pending_alert',
-          sent: 0,
+        return this.finishSkippedProEvent({
           promotionId,
           kind,
-        };
+          title: promotion.title,
+          reason: 'not_pending_alert',
+          trigger,
+          simulate: options.simulate,
+        });
       }
 
       if (
@@ -943,26 +1185,28 @@ export class NotificationsService {
         promotion.status !== 'published_unreviewed' &&
         promotion.status !== 'published_reviewed'
       ) {
-        return {
-          skipped: true,
-          reason: 'not_published',
-          sent: 0,
+        return this.finishSkippedProEvent({
           promotionId,
           kind,
-        };
+          title: promotion.title,
+          reason: 'not_published',
+          trigger,
+          simulate: options.simulate,
+        });
       }
 
       if (
         (kind === 'reminder_7d' || kind === 'reminder_1d') &&
         promotion.status !== 'pending_review'
       ) {
-        return {
-          skipped: true,
-          reason: 'not_pending_alert',
-          sent: 0,
+        return this.finishSkippedProEvent({
           promotionId,
           kind,
-        };
+          title: promotion.title,
+          reason: 'not_pending_alert',
+          trigger,
+          simulate: options.simulate,
+        });
       }
     }
 
@@ -981,14 +1225,15 @@ export class NotificationsService {
         });
 
     if (existing && !options.force) {
-      return {
-        skipped: true,
-        reason: 'already_sent',
-        sent: 0,
+      return this.finishSkippedProEvent({
         promotionId,
-        title: promotion.title,
         kind,
-      };
+        title: promotion.title,
+        reason: 'already_sent',
+        trigger,
+        simulate: options.simulate,
+        quiet: true,
+      });
     }
 
     const result = await this.sendProBroadcast(
@@ -997,7 +1242,7 @@ export class NotificationsService {
       options.onlyUserId,
       options.force && options.trigger !== 'admin_simulation'
         ? 'admin_force_resend'
-        : (options.trigger ?? 'unknown'),
+        : trigger,
     );
     if (result.sent > 0 && !options.simulate) {
       if (existing && options.force) {
@@ -1036,9 +1281,23 @@ export class NotificationsService {
         `PRO ${kind} sent for ${promotion.id}: ${result.sent} deliveries (${result.channels.join(', ')})`,
       );
     } else if (result.sent === 0) {
+      const reason =
+        result.proUsers === 0
+          ? 'no_pro_users'
+          : result.noCopy
+            ? 'missing_location_or_template'
+            : 'brevo_delivery_failed';
       this.logger.warn(
-        `PRO ${kind} produced zero deliveries for ${promotion.id}`,
+        `PRO ${kind} produced zero deliveries for ${promotion.id}: ${reason}`,
       );
+      await this.recordProAttemptFailure({
+        kind,
+        promotionId: promotion.id,
+        title: promotion.title,
+        reason,
+        trigger,
+        simulate: options.simulate,
+      });
     } else {
       this.logger.log(
         `PRO ${kind} simulated for ${promotion.id}: ${result.sent} deliveries (${result.channels.join(', ')})`,
@@ -1064,6 +1323,87 @@ export class NotificationsService {
       emailsSent: result.emailsSent,
       smsSent: result.smsSent,
     };
+  }
+
+  private async finishSkippedProEvent(input: {
+    promotionId: string;
+    kind: ProNotifyKind;
+    reason: string;
+    trigger: ProNotifyTrigger;
+    title?: string;
+    simulate?: boolean;
+    quiet?: boolean;
+  }): Promise<NotifyResult> {
+    if (!input.quiet) {
+      this.logger.warn(
+        `PRO ${input.kind} skipped for ${input.promotionId}: ${input.reason}`,
+      );
+    }
+    await this.recordProAttemptFailure({
+      kind: input.kind,
+      promotionId: input.promotionId,
+      title: input.title,
+      reason: input.reason,
+      trigger: input.trigger,
+      simulate: input.simulate,
+      quiet: input.quiet,
+    });
+    return {
+      skipped: true,
+      reason: input.reason,
+      sent: 0,
+      promotionId: input.promotionId,
+      title: input.title,
+      kind: input.kind,
+    };
+  }
+
+  /** Persists a visible admin/historial row for blocked PRO attempts (deduped). */
+  private async recordProAttemptFailure(input: {
+    kind: ProNotifyKind;
+    promotionId: string;
+    reason: string;
+    trigger: ProNotifyTrigger;
+    title?: string;
+    simulate?: boolean;
+    quiet?: boolean;
+  }) {
+    if (input.simulate || input.quiet || input.reason === 'already_sent') {
+      return;
+    }
+
+    const sourceRef = `pro_alert:${input.kind}:${input.promotionId}`;
+    const errorCode = input.reason.toUpperCase();
+    const since = new Date(Date.now() - 12 * 60 * 60 * 1000);
+    const recent = await this.prisma.deliveryLog.findFirst({
+      where: {
+        sourceRef,
+        errorCode,
+        createdAt: { gte: since },
+      },
+      select: { id: true },
+    });
+    if (recent) return;
+
+    const intentionalSkip = new Set([
+      'amendment_excluded',
+      'not_official_publication_announcement',
+    ]);
+    await this.recordDelivery({
+      channel: 'email',
+      status: intentionalSkip.has(input.reason) ? 'skipped' : 'failed',
+      target: 'pro_broadcast',
+      sourceRef,
+      errorCode,
+      detail: describeProNotifySkipReason(input.reason),
+      context: {
+        trigger: input.trigger,
+        kind: input.kind,
+        promotionId: input.promotionId,
+        promotionTitle: input.title,
+        attemptStatus: 'blocked',
+      },
+    });
   }
 
   private async sendProBroadcast(

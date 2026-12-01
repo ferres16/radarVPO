@@ -2,9 +2,13 @@ import { NotificationsService } from '../notifications.service';
 
 function buildService(promotion: Record<string, unknown> | null) {
   const prisma = {
-    promotion: { findUnique: jest.fn().mockResolvedValue(promotion) },
+    promotion: {
+      findUnique: jest.fn().mockResolvedValue(promotion),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     publishedPost: {
       findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn().mockResolvedValue({}),
       update: jest.fn(),
     },
@@ -19,7 +23,14 @@ function buildService(promotion: Record<string, unknown> | null) {
         },
       ]),
     },
-    deliveryLog: { create: jest.fn() },
+    deliveryLog: {
+      create: jest.fn().mockResolvedValue({}),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    deliveryFailure: {
+      create: jest.fn().mockResolvedValue({}),
+    },
   };
   const service = new NotificationsService(prisma as never, {} as never);
   return { service, prisma };
@@ -55,7 +66,7 @@ describe('NotificationsService.sendSingleProNotification', () => {
   it('sends one notice, tagged as a single admin send, and records it', async () => {
     const { service, prisma } = buildService(pendingAlert);
     const broadcast = jest
-      .spyOn(service as never, 'sendProBroadcast')
+      .spyOn(service as any, 'sendProBroadcast')
       .mockResolvedValue({
         sent: 2,
         channels: ['email'],
@@ -83,7 +94,7 @@ describe('NotificationsService.sendSingleProNotification', () => {
   it('never resends a notice that was already delivered', async () => {
     const { service, prisma } = buildService(pendingAlert);
     prisma.publishedPost.findFirst.mockResolvedValue({ id: 'post-1' });
-    const broadcast = jest.spyOn(service as never, 'sendProBroadcast');
+    const broadcast = jest.spyOn(service as any, 'sendProBroadcast');
 
     const result = await service.sendSingleProNotification(
       'promo-1',
@@ -94,7 +105,7 @@ describe('NotificationsService.sendSingleProNotification', () => {
     expect(broadcast).not.toHaveBeenCalled();
   });
 
-  it('reports a missing location instead of a Brevo failure', async () => {
+  it('reports a missing location and records it in delivery logs', async () => {
     const { service, prisma } = buildService({
       ...pendingAlert,
       municipality: null,
@@ -112,5 +123,67 @@ describe('NotificationsService.sendSingleProNotification', () => {
       sent: 0,
     });
     expect(prisma.publishedPost.create).not.toHaveBeenCalled();
+    expect(prisma.deliveryLog.create).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(prisma.deliveryLog.create.mock.calls)).toContain(
+      'MISSING_LOCATION_OR_TEMPLATE',
+    );
+    expect(JSON.stringify(prisma.deliveryLog.create.mock.calls)).toContain(
+      'pro_alert:new_alert:promo-1',
+    );
+  });
+
+  it('logs and records when Brevo PRO alerts are disabled', async () => {
+    process.env.BREVO_PRO_ALERTS_ENABLED = 'false';
+    const { service, prisma } = buildService(pendingAlert);
+
+    const result = await service.sendSingleProNotification(
+      'promo-1',
+      'new_alert',
+    );
+
+    expect(result).toMatchObject({
+      skipped: true,
+      reason: 'brevo_not_configured',
+    });
+    expect(prisma.deliveryLog.create).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(prisma.deliveryLog.create.mock.calls)).toContain(
+      'BREVO_NOT_CONFIGURED',
+    );
+  });
+
+  it('retries unsent alerts that already have a location', async () => {
+    const { service, prisma } = buildService(pendingAlert);
+    prisma.promotion.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'promo-1',
+          title: pendingAlert.title,
+          municipality: 'Pallejà',
+          province: 'Barcelona',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    prisma.publishedPost.findMany.mockResolvedValue([]);
+    const broadcast = jest
+      .spyOn(service as any, 'sendProBroadcast')
+      .mockResolvedValue({
+        sent: 1,
+        channels: ['email'],
+        proUsers: 1,
+        emailsSent: 1,
+        smsSent: 0,
+        noCopy: false,
+      });
+
+    const result = await service.retryUnsentProNewItemNotifications(10);
+
+    expect(result.attempted).toBe(1);
+    expect(result.sent).toBe(1);
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'promo-1' }),
+      'new_alert',
+      undefined,
+      'cron_retry_pending',
+    );
   });
 });

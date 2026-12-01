@@ -156,16 +156,23 @@ function recipientLabel(log: DeliveryLog) {
 
 const SKIP_REASON_LABELS: Record<string, string> = {
   brevo_not_configured: 'Brevo no configurado o avisos PRO desactivados.',
+  BREVO_NOT_CONFIGURED: 'Brevo no configurado o avisos PRO desactivados.',
   amendment_excluded: 'Es una corrección (esmena): no se avisa.',
+  AMENDMENT_EXCLUDED: 'Es una corrección (esmena): no se avisa.',
   not_official_publication_announcement:
     'El título no es un "Anunci d\'inici de procediment": no se avisa como publicación oficial.',
   not_pending_alert: 'La promoción ya no está como alerta pendiente.',
   not_published: 'La promoción no está publicada.',
   already_sent: 'Este aviso ya se envió antes (no se repetirá salvo reenvío forzado).',
   not_found: 'Promoción no encontrada.',
+  missing_location: 'Falta municipio/provincia.',
+  MISSING_LOCATION: 'Falta municipio/provincia.',
   missing_location_or_template: 'Falta ubicación/fecha o la plantilla está desactivada: no se enviaría.',
+  MISSING_LOCATION_OR_TEMPLATE: 'Falta ubicación/fecha o la plantilla está desactivada.',
   no_pro_users: 'No hay usuarios PRO activos con el email verificado.',
+  NO_PRO_USERS: 'No hay usuarios PRO activos con el email verificado.',
   brevo_delivery_failed: 'Brevo rechazó todos los envíos (mira el historial para ver el error).',
+  BREVO_DELIVERY_FAILED: 'Brevo rechazó todos los envíos.',
 };
 
 function skipReasonLabel(reason?: string | null) {
@@ -637,17 +644,32 @@ export default function AdminSmsPage() {
                       <Fragment key={item.id}>
                       <tr className="border-b border-[var(--stroke)] align-top">
                         <td className="px-2 py-2">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-                              item.state === 'ready'
-                                ? 'bg-[rgba(22,112,85,0.12)] text-[var(--green-700)]'
-                                : item.state === 'scheduled'
-                                  ? 'bg-sky-100 text-sky-900'
-                                  : 'bg-amber-100 text-amber-900'
-                            }`}
-                          >
-                            {stateLabel(item.state)}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                                item.blockedReason
+                                  ? 'bg-red-100 text-red-800'
+                                  : item.lastErrorCode
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : item.state === 'ready'
+                                      ? 'bg-[rgba(22,112,85,0.12)] text-[var(--green-700)]'
+                                      : item.state === 'scheduled'
+                                        ? 'bg-sky-100 text-sky-900'
+                                        : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {item.blockedReason
+                                ? 'Bloqueado'
+                                : item.lastErrorCode
+                                  ? 'Falló antes'
+                                  : stateLabel(item.state)}
+                            </span>
+                            {item.lastErrorCode ? (
+                              <span className="text-[10px] font-semibold uppercase tracking-wide text-red-800">
+                                {item.lastErrorCode}
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-2 py-2 text-xs">
                           {item.state === 'ready'
@@ -656,6 +678,11 @@ export default function AdminSmsPage() {
                           {item.estimatedPublicationDate ? (
                             <span className="mt-1 block text-[var(--ink-soft)]">
                               Est. pub.: {item.estimatedPublicationDate}
+                            </span>
+                          ) : null}
+                          {item.lastErrorAt ? (
+                            <span className="mt-1 block text-[var(--ink-soft)]">
+                              Último fallo: {formatWhen(item.lastErrorAt)}
                             </span>
                           ) : null}
                         </td>
@@ -674,8 +701,25 @@ export default function AdminSmsPage() {
                             <span className="mt-1 block text-xs text-[var(--ink-soft)]">
                               {item.location}
                             </span>
+                          ) : (
+                            <span className="mt-1 block text-xs font-semibold text-red-800">
+                              Sin municipio/provincia
+                            </span>
+                          )}
+                          <span
+                            className={`mt-1 block text-xs ${
+                              item.blockedReason || item.lastErrorCode
+                                ? 'font-semibold text-amber-950'
+                                : 'text-[var(--ink-soft)]'
+                            }`}
+                          >
+                            {item.note}
+                          </span>
+                          {item.lastErrorNote ? (
+                            <span className="mt-1 block text-xs text-red-800">
+                              Motivo: {skipReasonLabel(item.lastErrorCode) || item.lastErrorNote}
+                            </span>
                           ) : null}
-                          <span className="mt-1 block text-xs text-[var(--ink-soft)]">{item.note}</span>
                         </td>
                         <td className="px-2 py-2 text-xs">
                           Email ~{item.emailRecipients}
@@ -700,7 +744,13 @@ export default function AdminSmsPage() {
                             {item.state === 'ready' ? (
                               <button
                                 type="button"
-                                disabled={Boolean(busy)}
+                                disabled={Boolean(busy) || Boolean(item.blockedReason)}
+                                title={
+                                  item.blockedReason
+                                    ? skipReasonLabel(item.blockedReason) ||
+                                      'No se puede enviar hasta completar municipio/provincia.'
+                                    : undefined
+                                }
                                 onClick={() => {
                                   const recipients = item.channels.includes('sms')
                                     ? `${item.emailRecipients} emails y ${item.smsRecipients} SMS`
@@ -726,7 +776,11 @@ export default function AdminSmsPage() {
                                 }}
                                 className="whitespace-nowrap rounded-full bg-[var(--green-700)] px-3 py-1 text-xs font-bold text-white disabled:opacity-60"
                               >
-                                {busy === `send:${item.id}` ? 'Enviando…' : 'Enviar ahora'}
+                                {busy === `send:${item.id}`
+                                  ? 'Enviando…'
+                                  : item.blockedReason
+                                    ? 'No se puede enviar'
+                                    : 'Enviar ahora'}
                               </button>
                             ) : null}
                           </div>
