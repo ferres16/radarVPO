@@ -3,10 +3,14 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  BillingOpsAction,
+  BillingOpsCaseStatus,
+  BillingOpsCaseType,
   CourseStatus,
   LessonStatus,
   Prisma,
@@ -15,6 +19,10 @@ import {
   UserPlan,
 } from '@prisma/client';
 import type Stripe from 'stripe';
+import {
+  recommendBillingOpsAction,
+  summarizeBillingOpsCase,
+} from './billing-ops';
 import {
   GUIDE_VPO_PUBLIC_DESCRIPTION,
   isGuideVpoSlug,
@@ -723,7 +731,13 @@ export class BillingService {
           );
           break;
         case 'charge.refunded':
-          await this.handleChargeRefunded(event.data.object);
+          await this.handleChargeRefunded(event.id, event.data.object);
+          break;
+        case 'charge.dispute.created':
+          await this.handleDisputeOpened(event.id, event.data.object);
+          break;
+        case 'charge.dispute.closed':
+          await this.handleDisputeClosed(event.id, event.data.object);
           break;
         default:
           break;
@@ -1526,33 +1540,443 @@ export class BillingService {
     });
   }
 
-  private async handleChargeRefunded(charge: Stripe.Charge) {
-    if (!charge.refunded) return; // reembolso parcial: no se retira el acceso automáticamente
+  /**
+   * Registra el hecho del reembolso y encola un caso para que un admin apruebe
+   * la sincronización de entitlements (ya no se revoca el acceso automáticamente).
+   */
+  private async handleChargeRefunded(
+    stripeEventId: string,
+    charge: Stripe.Charge,
+  ) {
+    if (!charge.refunded) return; // parcial: solo cola si es reembolso total
+    const ctx = await this.resolveChargeBillingContext(charge);
+    if (ctx.purchase) {
+      await this.prisma.purchase.update({
+        where: { id: ctx.purchase.id },
+        data: { status: PurchaseStatus.refunded },
+      });
+    }
+    await this.enqueueBillingOpsCase({
+      stripeEventId,
+      type: BillingOpsCaseType.refund,
+      stripeChargeId: charge.id,
+      stripePaymentIntent: ctx.paymentIntentId,
+      userId: ctx.userId,
+      purchaseId: ctx.purchase?.id ?? null,
+      courseId: ctx.purchase?.courseId ?? null,
+      productKey:
+        ctx.purchase?.productKey ?? (ctx.hasProEntitlement ? 'pro' : null),
+      email: ctx.email,
+      hasCoursePurchase: Boolean(ctx.purchase?.courseId),
+      hasProEntitlement: ctx.hasProEntitlement,
+      metadata: {
+        amountRefunded: charge.amount_refunded,
+        currency: charge.currency,
+      },
+    });
+  }
+
+  private async handleDisputeOpened(
+    stripeEventId: string,
+    dispute: Stripe.Dispute,
+  ) {
+    const chargeId =
+      typeof dispute.charge === 'string'
+        ? dispute.charge
+        : (dispute.charge?.id ?? null);
+    const ctx = await this.resolveDisputeBillingContext(dispute);
+    await this.enqueueBillingOpsCase({
+      stripeEventId,
+      type: BillingOpsCaseType.dispute_opened,
+      stripeChargeId: chargeId,
+      stripePaymentIntent: ctx.paymentIntentId,
+      stripeDisputeId: dispute.id,
+      userId: ctx.userId,
+      purchaseId: ctx.purchase?.id ?? null,
+      courseId: ctx.purchase?.courseId ?? null,
+      productKey:
+        ctx.purchase?.productKey ?? (ctx.hasProEntitlement ? 'pro' : null),
+      email: ctx.email,
+      hasCoursePurchase: Boolean(ctx.purchase?.courseId),
+      hasProEntitlement: ctx.hasProEntitlement,
+      disputeStatus: dispute.status,
+      metadata: {
+        reason: dispute.reason,
+        amount: dispute.amount,
+        currency: dispute.currency,
+      },
+    });
+  }
+
+  private async handleDisputeClosed(
+    stripeEventId: string,
+    dispute: Stripe.Dispute,
+  ) {
+    const chargeId =
+      typeof dispute.charge === 'string'
+        ? dispute.charge
+        : (dispute.charge?.id ?? null);
+    const ctx = await this.resolveDisputeBillingContext(dispute);
+    await this.enqueueBillingOpsCase({
+      stripeEventId,
+      type: BillingOpsCaseType.dispute_closed,
+      stripeChargeId: chargeId,
+      stripePaymentIntent: ctx.paymentIntentId,
+      stripeDisputeId: dispute.id,
+      userId: ctx.userId,
+      purchaseId: ctx.purchase?.id ?? null,
+      courseId: ctx.purchase?.courseId ?? null,
+      productKey:
+        ctx.purchase?.productKey ?? (ctx.hasProEntitlement ? 'pro' : null),
+      email: ctx.email,
+      hasCoursePurchase: Boolean(ctx.purchase?.courseId),
+      hasProEntitlement: ctx.hasProEntitlement,
+      disputeStatus: dispute.status,
+      metadata: {
+        reason: dispute.reason,
+        status: dispute.status,
+        amount: dispute.amount,
+        currency: dispute.currency,
+      },
+    });
+  }
+
+  private async resolveChargeBillingContext(charge: Stripe.Charge) {
     const paymentIntentId =
       typeof charge.payment_intent === 'string'
         ? charge.payment_intent
         : (charge.payment_intent?.id ?? null);
-    if (!paymentIntentId) return;
+    const customerId =
+      typeof charge.customer === 'string'
+        ? charge.customer
+        : (charge.customer?.id ?? null);
+    return this.resolveBillingContext({ paymentIntentId, customerId });
+  }
 
-    const purchase = await this.prisma.purchase.findFirst({
-      where: { provider: 'stripe', providerRef: paymentIntentId },
-      select: { id: true, userId: true, courseId: true },
-    });
-    if (!purchase) return;
+  private async resolveDisputeBillingContext(dispute: Stripe.Dispute) {
+    const paymentIntentId =
+      typeof dispute.payment_intent === 'string'
+        ? dispute.payment_intent
+        : (dispute.payment_intent?.id ?? null);
+    const charge =
+      typeof dispute.charge === 'object' && dispute.charge
+        ? dispute.charge
+        : null;
+    const customerId =
+      charge && typeof charge.customer === 'string'
+        ? charge.customer
+        : charge && typeof charge.customer === 'object'
+          ? (charge.customer?.id ?? null)
+          : null;
+    return this.resolveBillingContext({ paymentIntentId, customerId });
+  }
 
-    await this.prisma.purchase.update({
-      where: { id: purchase.id },
-      data: { status: PurchaseStatus.refunded },
+  private async resolveBillingContext(input: {
+    paymentIntentId: string | null;
+    customerId: string | null;
+  }) {
+    const purchase = input.paymentIntentId
+      ? await this.prisma.purchase.findFirst({
+          where: { provider: 'stripe', providerRef: input.paymentIntentId },
+          select: {
+            id: true,
+            userId: true,
+            courseId: true,
+            productKey: true,
+          },
+        })
+      : null;
+
+    let userId = purchase?.userId ?? null;
+    let email: string | null = null;
+    let hasProEntitlement = false;
+
+    if (!userId && input.customerId) {
+      const user = await this.prisma.user.findFirst({
+        where: { stripeCustomerId: input.customerId },
+        select: {
+          id: true,
+          email: true,
+          plan: true,
+          subscriptions: {
+            where: {
+              planKey: PRO_PLAN_KEY,
+              status: { in: ACTIVE_SUBSCRIPTION_STATUSES },
+            },
+            take: 1,
+            select: { id: true },
+          },
+        },
+      });
+      if (user) {
+        userId = user.id;
+        email = user.email;
+        hasProEntitlement =
+          user.plan === UserPlan.pro || user.subscriptions.length > 0;
+      }
+    } else if (userId) {
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          email: true,
+          plan: true,
+          subscriptions: {
+            where: {
+              planKey: PRO_PLAN_KEY,
+              status: {
+                in: [
+                  ...ACTIVE_SUBSCRIPTION_STATUSES,
+                  SubscriptionStatus.past_due,
+                ],
+              },
+            },
+            take: 1,
+            select: { id: true },
+          },
+        },
+      });
+      email = user?.email ?? null;
+      hasProEntitlement =
+        user?.plan === UserPlan.pro || (user?.subscriptions.length ?? 0) > 0;
+    }
+
+    return {
+      paymentIntentId: input.paymentIntentId,
+      purchase,
+      userId,
+      email,
+      hasProEntitlement,
+    };
+  }
+
+  private async enqueueBillingOpsCase(input: {
+    stripeEventId: string;
+    type: BillingOpsCaseType;
+    stripeChargeId: string | null;
+    stripePaymentIntent: string | null;
+    stripeDisputeId?: string | null;
+    userId: string | null;
+    purchaseId: string | null;
+    courseId: string | null;
+    productKey: string | null;
+    email: string | null;
+    hasCoursePurchase: boolean;
+    hasProEntitlement: boolean;
+    disputeStatus?: string | null;
+    metadata?: Prisma.InputJsonValue;
+  }) {
+    const recommendedAction = recommendBillingOpsAction({
+      type: input.type,
+      hasCoursePurchase: input.hasCoursePurchase,
+      hasProEntitlement: input.hasProEntitlement,
+      disputeStatus: input.disputeStatus,
     });
-    if (purchase.courseId) {
+
+    const summary = summarizeBillingOpsCase({
+      type: input.type,
+      action: recommendedAction,
+      email: input.email,
+      productKey: input.productKey,
+      disputeStatus: input.disputeStatus,
+    });
+
+    try {
+      await this.prisma.billingOpsCase.create({
+        data: {
+          type: input.type,
+          status: BillingOpsCaseStatus.pending,
+          stripeEventId: input.stripeEventId,
+          stripeChargeId: input.stripeChargeId,
+          stripePaymentIntent: input.stripePaymentIntent,
+          stripeDisputeId: input.stripeDisputeId ?? null,
+          userId: input.userId,
+          purchaseId: input.purchaseId,
+          courseId: input.courseId,
+          recommendedAction,
+          summary,
+          metadata: input.metadata,
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        return; // mismo evento Stripe → caso ya encolado
+      }
+      throw error;
+    }
+  }
+
+  async listBillingOpsCases(status?: BillingOpsCaseStatus) {
+    return this.prisma.billingOpsCase.findMany({
+      where: status ? { status } : undefined,
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+
+  /**
+   * Aprueba el caso y aplica la acción recomendada (idempotente si ya applied).
+   */
+  async approveBillingOpsCase(caseId: string, adminUserId: string) {
+    const existing = await this.prisma.billingOpsCase.findUnique({
+      where: { id: caseId },
+    });
+    if (!existing) throw new NotFoundException('Caso no encontrado');
+    if (existing.status === BillingOpsCaseStatus.applied) {
+      return existing;
+    }
+    if (existing.status === BillingOpsCaseStatus.rejected) {
+      throw new BadRequestException('El caso ya fue rechazado.');
+    }
+
+    await this.applyBillingOpsAction(existing.recommendedAction, {
+      userId: existing.userId,
+      courseId: existing.courseId,
+      purchaseId: existing.purchaseId,
+    });
+
+    const updated = await this.prisma.billingOpsCase.update({
+      where: { id: caseId },
+      data: {
+        status: BillingOpsCaseStatus.applied,
+        appliedAction: existing.recommendedAction,
+        decidedByUserId: adminUserId,
+        decidedAt: new Date(),
+        appliedAt: new Date(),
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'billing.ops.approved',
+        entity: 'BillingOpsCase',
+        entityId: caseId,
+        metadata: {
+          recommendedAction: existing.recommendedAction,
+          stripeEventId: existing.stripeEventId,
+          type: existing.type,
+        },
+      },
+    });
+
+    return updated;
+  }
+
+  async rejectBillingOpsCase(caseId: string, adminUserId: string) {
+    const existing = await this.prisma.billingOpsCase.findUnique({
+      where: { id: caseId },
+    });
+    if (!existing) throw new NotFoundException('Caso no encontrado');
+    if (existing.status === BillingOpsCaseStatus.applied) {
+      throw new BadRequestException(
+        'El caso ya aplicó entitlements; no se puede rechazar.',
+      );
+    }
+    if (existing.status === BillingOpsCaseStatus.rejected) {
+      return existing;
+    }
+
+    const updated = await this.prisma.billingOpsCase.update({
+      where: { id: caseId },
+      data: {
+        status: BillingOpsCaseStatus.rejected,
+        decidedByUserId: adminUserId,
+        decidedAt: new Date(),
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: adminUserId,
+        action: 'billing.ops.rejected',
+        entity: 'BillingOpsCase',
+        entityId: caseId,
+        metadata: {
+          recommendedAction: existing.recommendedAction,
+          stripeEventId: existing.stripeEventId,
+          type: existing.type,
+        },
+      },
+    });
+
+    return updated;
+  }
+
+  private async applyBillingOpsAction(
+    action: BillingOpsAction,
+    ctx: {
+      userId: string | null;
+      courseId: string | null;
+      purchaseId: string | null;
+    },
+  ) {
+    if (action === BillingOpsAction.none || !ctx.userId) return;
+
+    if (
+      action === BillingOpsAction.revoke_course ||
+      action === BillingOpsAction.restore_course
+    ) {
+      if (!ctx.courseId) return;
       await this.prisma.userCourseAccess.updateMany({
         where: {
-          userId: purchase.userId,
-          courseId: purchase.courseId,
+          userId: ctx.userId,
+          courseId: ctx.courseId,
           activatedByAdmin: false,
         },
-        data: { isActive: false },
+        data: { isActive: action === BillingOpsAction.restore_course },
       });
+      if (action === BillingOpsAction.revoke_course && ctx.purchaseId) {
+        await this.prisma.purchase.updateMany({
+          where: { id: ctx.purchaseId },
+          data: { status: PurchaseStatus.refunded },
+        });
+      }
+      return;
+    }
+
+    if (action === BillingOpsAction.revoke_pro) {
+      await this.prisma.user.update({
+        where: { id: ctx.userId },
+        data: {
+          plan: UserPlan.free,
+          proCancellationRequestedAt: null,
+        },
+      });
+      await this.prisma.subscription.updateMany({
+        where: {
+          userId: ctx.userId,
+          planKey: PRO_PLAN_KEY,
+          status: {
+            in: [
+              SubscriptionStatus.active,
+              SubscriptionStatus.trialing,
+              SubscriptionStatus.past_due,
+            ],
+          },
+        },
+        data: { status: SubscriptionStatus.expired },
+      });
+      return;
+    }
+
+    if (action === BillingOpsAction.restore_pro) {
+      await this.prisma.user.update({
+        where: { id: ctx.userId },
+        data: { plan: UserPlan.pro },
+      });
+      const latest = await this.prisma.subscription.findFirst({
+        where: { userId: ctx.userId, planKey: PRO_PLAN_KEY },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (latest) {
+        await this.prisma.subscription.update({
+          where: { id: latest.id },
+          data: { status: SubscriptionStatus.active },
+        });
+      }
     }
   }
 

@@ -304,6 +304,58 @@ model StripeProcessedEvent {
   @@map("stripe_processed_events")
 }
 
+enum BillingOpsCaseType {
+  refund
+  dispute_opened
+  dispute_closed
+}
+
+enum BillingOpsCaseStatus {
+  pending
+  approved
+  rejected
+  applied
+}
+
+enum BillingOpsAction {
+  revoke_course
+  restore_course
+  revoke_pro
+  restore_pro
+  none
+}
+
+/**
+ * Cola operativa: el webhook registra el hecho de Stripe; un admin aprueba
+ * la sincronización de entitlements (revocar/restaurar curso o PRO).
+ */
+model BillingOpsCase {
+  id                  String               @id @default(cuid())
+  type                BillingOpsCaseType
+  status              BillingOpsCaseStatus @default(pending)
+  stripeEventId       String?              @unique @map("stripe_event_id")
+  stripeChargeId      String?              @map("stripe_charge_id")
+  stripePaymentIntent String?              @map("stripe_payment_intent")
+  stripeDisputeId     String?              @map("stripe_dispute_id")
+  userId              String?              @map("user_id")
+  purchaseId          String?              @map("purchase_id")
+  courseId            String?              @map("course_id")
+  recommendedAction   BillingOpsAction     @map("recommended_action")
+  appliedAction       BillingOpsAction?    @map("applied_action")
+  summary             String
+  metadata            Json?
+  decidedByUserId     String?              @map("decided_by_user_id")
+  decidedAt           DateTime?            @map("decided_at")
+  appliedAt           DateTime?            @map("applied_at")
+  createdAt           DateTime             @default(now()) @map("created_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@index([stripeDisputeId])
+  @@map("billing_ops_cases")
+}
+
 model Session {
   id               String    @id
   userId           String    @map("user_id")

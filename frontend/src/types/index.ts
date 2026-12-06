@@ -327,6 +327,37 @@ export type CommercePromoRule = {
   updatedAt: string;
 };
 
+export type BillingOpsCaseStatus = 'pending' | 'approved' | 'rejected' | 'applied';
+export type BillingOpsCaseType = 'refund' | 'dispute_opened' | 'dispute_closed';
+export type BillingOpsAction =
+  | 'revoke_course'
+  | 'restore_course'
+  | 'revoke_pro'
+  | 'restore_pro'
+  | 'none';
+
+export type BillingOpsCase = {
+  id: string;
+  type: BillingOpsCaseType;
+  status: BillingOpsCaseStatus;
+  stripeEventId: string | null;
+  stripeChargeId: string | null;
+  stripePaymentIntent: string | null;
+  stripeDisputeId: string | null;
+  userId: string | null;
+  purchaseId: string | null;
+  courseId: string | null;
+  recommendedAction: BillingOpsAction;
+  appliedAction: BillingOpsAction | null;
+  summary: string;
+  metadata: Record<string, unknown> | null;
+  decidedByUserId: string | null;
+  decidedAt: string | null;
+  appliedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type BackofficeCancellationProcessResult = {
   user: BackofficeUser;
   stripe: StripeCancellationResult;

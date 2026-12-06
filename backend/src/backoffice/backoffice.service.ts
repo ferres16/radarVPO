@@ -119,6 +119,23 @@ export class BackofficeService {
     return this.billingService.getStripeStatus();
   }
 
+  listBillingOpsCases(status?: string) {
+    const allowed = ['pending', 'approved', 'rejected', 'applied'] as const;
+    const normalized =
+      status && allowed.includes(status as (typeof allowed)[number])
+        ? (status as (typeof allowed)[number])
+        : undefined;
+    return this.billingService.listBillingOpsCases(normalized);
+  }
+
+  approveBillingOpsCase(caseId: string, adminUserId: string) {
+    return this.billingService.approveBillingOpsCase(caseId, adminUserId);
+  }
+
+  rejectBillingOpsCase(caseId: string, adminUserId: string) {
+    return this.billingService.rejectBillingOpsCase(caseId, adminUserId);
+  }
+
   updateCommerceSettings(
     dto: UpdateCommerceSettingsDto,
   ): Promise<CommerceSettings> {

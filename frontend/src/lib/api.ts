@@ -4,6 +4,7 @@ import {
   BackofficeAccessDetail,
   BackofficeCancellationRequest,
   BackofficeCancellationProcessResult,
+  BillingOpsCase,
   BackofficeWaitlistLead,
   BackofficeUser,
   BackofficeUsersResponse,
@@ -492,6 +493,18 @@ export const api = {
     request<BackofficeCancellationRequest[]>('/backoffice/cancellations'),
   processBackofficeCancellation: (id: string) =>
     request<BackofficeCancellationProcessResult>(`/backoffice/cancellations/${id}/process`, {
+      method: 'POST',
+    }),
+  getBackofficeBillingOps: (status?: string) =>
+    request<BillingOpsCase[]>(
+      `/backoffice/billing-ops${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  approveBackofficeBillingOps: (id: string) =>
+    request<BillingOpsCase>(`/backoffice/billing-ops/${id}/approve`, {
+      method: 'POST',
+    }),
+  rejectBackofficeBillingOps: (id: string) =>
+    request<BillingOpsCase>(`/backoffice/billing-ops/${id}/reject`, {
       method: 'POST',
     }),
   getBackofficeCommerce: () => request<CommerceSettings>('/backoffice/commerce'),

@@ -25,6 +25,7 @@ const adminGroups: AdminNavGroup[] = [
       { href: '/admin/access', label: 'Compras y accesos' },
       { href: '/admin/waitlist', label: 'Lista de espera' },
       { href: '/admin/cancellations', label: 'Bajas PRO' },
+      { href: '/admin/billing-ops', label: 'Reembolsos / disputas' },
     ],
   },
   {

@@ -10,6 +10,10 @@ import {
   RETENTION_DAYS,
   retentionCutoff,
 } from './data-retention';
+import {
+  releaseJobAdvisoryLock,
+  tryAcquireJobAdvisoryLock,
+} from './job-advisory-lock';
 
 const inMemoryLocks = new Set<string>();
 
@@ -243,19 +247,10 @@ export class JobsService implements OnApplicationBootstrap {
       return;
     }
 
-    const running = await this.prisma.jobRun.findFirst({
-      where: {
-        jobName,
-        status: 'running',
-        startedAt: {
-          gte: new Date(Date.now() - 2 * 60 * 60 * 1000),
-        },
-      },
-      orderBy: { startedAt: 'desc' },
-    });
-
-    if (running) {
-      this.logger.warn(`Job skipped by DB lock: ${jobName}`);
+    // Lock de sesión Postgres: seguro con varias réplicas (antes solo job_runs).
+    const acquired = await tryAcquireJobAdvisoryLock(this.prisma, jobName);
+    if (!acquired) {
+      this.logger.warn(`Job skipped by advisory lock: ${jobName}`);
       return;
     }
 
@@ -291,6 +286,13 @@ export class JobsService implements OnApplicationBootstrap {
       await this.recordFailure(jobName, run.id, error);
     } finally {
       inMemoryLocks.delete(jobName);
+      await releaseJobAdvisoryLock(this.prisma, jobName).catch((error) => {
+        this.logger.warn(
+          `Advisory unlock failed for ${jobName}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
     }
   }
 

@@ -205,6 +205,27 @@ export class BackofficeController {
     return this.backofficeService.processCancellationRequest(userId);
   }
 
+  @Get('billing-ops')
+  listBillingOpsCases(@Query('status') status?: string) {
+    return this.backofficeService.listBillingOpsCases(status);
+  }
+
+  @Post('billing-ops/:id/approve')
+  approveBillingOpsCase(
+    @Param('id') caseId: string,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    return this.backofficeService.approveBillingOpsCase(caseId, user.sub);
+  }
+
+  @Post('billing-ops/:id/reject')
+  rejectBillingOpsCase(
+    @Param('id') caseId: string,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    return this.backofficeService.rejectBillingOpsCase(caseId, user.sub);
+  }
+
   @Get('commerce')
   getCommerceSettings() {
     return this.backofficeService.getCommerceSettings();
