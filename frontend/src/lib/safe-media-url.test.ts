@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { sanitizeHref, sanitizeImageSrc, sanitizeYoutubeEmbedSrc } from './safe-media-url';
+import {
+  sanitizeHref,
+  sanitizeImageSrc,
+  sanitizeRedirectLocation,
+  sanitizeYoutubeEmbedSrc,
+} from './safe-media-url';
 
 describe('sanitizeHref', () => {
   it('keeps https links and drops javascript or data urls', () => {
@@ -28,5 +33,21 @@ describe('sanitizeYoutubeEmbedSrc', () => {
   it('rejects non-embed youtube urls and other hosts', () => {
     expect(sanitizeYoutubeEmbedSrc('https://www.youtube.com/watch?v=abc')).toBeNull();
     expect(sanitizeYoutubeEmbedSrc('https://evil.example/embed/abc')).toBeNull();
+  });
+});
+
+describe('sanitizeRedirectLocation', () => {
+  const base = 'https://www.radarvpo.com/api/course-media/abc';
+
+  it('allows absolute https storage redirects', () => {
+    expect(
+      sanitizeRedirectLocation('https://cdn.example.com/signed?X=1', base),
+    ).toBe('https://cdn.example.com/signed?X=1');
+  });
+
+  it('rejects dangerous schemes and protocol-relative urls', () => {
+    expect(sanitizeRedirectLocation('javascript:alert(1)', base)).toBeNull();
+    expect(sanitizeRedirectLocation('//evil.test/x', base)).toBeNull();
+    expect(sanitizeRedirectLocation('data:text/html,hi', base)).toBeNull();
   });
 });

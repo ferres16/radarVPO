@@ -217,7 +217,30 @@ export class AiProviderService {
         };
       }
       if (item?.url) {
-        const imageResponse = await fetch(item.url);
+        // Solo descargar HTTPS público (evita SSRF a redes internas si el proveedor
+        // devolviera una URL maliciosa).
+        let imageUrl: URL;
+        try {
+          imageUrl = new URL(item.url);
+        } catch {
+          return null;
+        }
+        if (imageUrl.protocol !== 'https:') return null;
+        if (imageUrl.username || imageUrl.password) return null;
+        const host = imageUrl.hostname.toLowerCase();
+        if (
+          !host ||
+          host === 'localhost' ||
+          host.endsWith('.local') ||
+          host.endsWith('.internal') ||
+          !host.includes('.')
+        ) {
+          return null;
+        }
+        const imageResponse = await fetch(imageUrl.toString(), {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(15_000),
+        });
         if (!imageResponse.ok) return null;
         const arrayBuffer = await imageResponse.arrayBuffer();
         const contentType =

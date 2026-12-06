@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { PublicPage, PublicPageHero, PublicSection } from '@/components/conversion/public-shell';
 import { ButtonLink } from '@/components/design-system';
+import { safeCourseSlug } from '@/lib/safe-next';
 import { createMetadata } from '@/lib/seo';
 
 export const metadata: Metadata = {
@@ -37,8 +38,9 @@ export default async function CheckoutPage({ searchParams }: { searchParams: Sea
   if (params.product === 'pro' || params.product === 'pro_pack_3m') {
     redirect(`/pro${canceledQuery}`);
   }
-  if (params.product === 'course' && params.course) {
-    redirect(`/cursos/${params.course}${canceledQuery}`);
+  const courseSlug = safeCourseSlug(params.course);
+  if (params.product === 'course' && courseSlug) {
+    redirect(`/cursos/${courseSlug}${canceledQuery}`);
   }
 
   return <Unavailable message="No hemos entendido qué quieres comprar." href="/cursos" label="Ver cursos" />;
