@@ -23,6 +23,11 @@ describe('safeNextPath', () => {
     expect(safeNextPath('//evil', '')).toBe('');
     expect(safeNextPath(null, '')).toBe('');
   });
+
+  it('keeps the original encoding and tolerates literal percent', () => {
+    expect(safeNextPath('/cursos/guia%26vpo')).toBe('/cursos/guia%26vpo');
+    expect(safeNextPath('/account%')).toBe('/account%');
+  });
 });
 
 describe('safeCourseSlug', () => {

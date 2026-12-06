@@ -1,38 +1,39 @@
 /**
  * Solo se aceptan rutas internas como destino tras login/registro (evita open redirects).
  * Rechaza protocol-relative, backslash tricks, path traversal y caracteres de control.
+ * Valida también la forma decodificada, pero devuelve el valor original (no reescribe %xx).
  */
+function looksLikeSafeInternalPath(path: string): boolean {
+  if (
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.startsWith('/\\') ||
+    path.includes('\\') ||
+    path.includes('://') ||
+    /[\u0000-\u001f\u007f]/.test(path)
+  ) {
+    return false;
+  }
+
+  const pathOnly = path.split(/[?#]/, 1)[0] ?? '';
+  return pathOnly.startsWith('/') && !pathOnly.includes('..');
+}
+
 export function safeNextPath(
   value: string | null | undefined,
   fallback = '/account',
 ): string {
   if (!value) return fallback;
+  if (!looksLikeSafeInternalPath(value)) return fallback;
 
-  // Decode once so encoded tricks (%2e%2e, %5c) are visible to the checks below.
-  let decoded = value;
   try {
-    decoded = decodeURIComponent(value);
+    const decoded = decodeURIComponent(value);
+    if (!looksLikeSafeInternalPath(decoded)) return fallback;
   } catch {
-    return fallback;
+    // % mal formado: basta con que la ruta cruda sea segura.
   }
 
-  if (
-    !decoded.startsWith('/') ||
-    decoded.startsWith('//') ||
-    decoded.startsWith('/\\') ||
-    decoded.includes('\\') ||
-    decoded.includes('://') ||
-    /[\u0000-\u001f\u007f]/.test(decoded)
-  ) {
-    return fallback;
-  }
-
-  const pathOnly = decoded.split(/[?#]/, 1)[0] ?? '';
-  if (!pathOnly.startsWith('/') || pathOnly.includes('..')) {
-    return fallback;
-  }
-
-  return decoded;
+  return value;
 }
 
 /** Slug de curso/guía en querystrings de checkout: solo caracteres seguros de path. */
