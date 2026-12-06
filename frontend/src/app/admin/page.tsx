@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { AdminNav } from '@/components/admin-nav';
+import { AdminShell } from '@/components/admin-shell';
 import { ButtonLink, MetricCard, PageHero, SurfaceCard } from '@/components/design-system';
 import { api } from '@/lib/api';
 import type { BackofficeOverview } from '@/types';
@@ -88,11 +88,8 @@ export default function AdminPage() {
   }
 
   return (
-    <main className="shell pb-16">
-      <div className="admin-shell">
-        <AdminNav />
-        <div className="space-y-6">
-          <PageHero
+    <AdminShell contentClassName="space-y-6">
+<PageHero
             eyebrow="Panel de administración"
             title="Ventas, PRO activos y operación"
             description="Resumen comercial y accesos directos. Quién tiene PRO y quién ha comprado cursos está abajo."
@@ -261,8 +258,6 @@ export default function AdminPage() {
               ))}
             </div>
           </SurfaceCard>
-        </div>
-      </div>
-    </main>
+        </AdminShell>
   );
 }

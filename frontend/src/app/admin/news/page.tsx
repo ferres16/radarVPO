@@ -1,9 +1,9 @@
-'use client';
+"use client";
 
-import { FormEvent, useEffect, useState } from 'react';
-import { AdminNav } from '@/components/admin-nav';
-import { api } from '@/lib/api';
-import type { BackofficeNewsItem } from '@/types';
+import { FormEvent, useEffect, useState } from "react";
+import { AdminShell } from "@/components/admin-shell";
+import { api } from "@/lib/api";
+import type { BackofficeNewsItem } from "@/types";
 
 type NewsFormState = {
   title: string;
@@ -18,15 +18,15 @@ type NewsFormState = {
 };
 
 const initialForm: NewsFormState = {
-  title: '',
-  sourceName: 'Radar VPO',
-  sourceUrl: 'https://radar-vpo-frontend-ten.vercel.app',
-  relevance: 'medium',
+  title: "",
+  sourceName: "Radar VPO",
+  sourceUrl: "https://radar-vpo-frontend-ten.vercel.app",
+  relevance: "medium",
   publishedAt: new Date().toISOString().slice(0, 16),
-  summary: '',
-  body: '',
-  practicalImpact: '',
-  topic: '',
+  summary: "",
+  body: "",
+  practicalImpact: "",
+  topic: "",
 };
 
 export default function AdminNewsPage() {
@@ -34,8 +34,8 @@ export default function AdminNewsPage() {
   const [form, setForm] = useState<NewsFormState>(initialForm);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [savingId, setSavingId] = useState('');
-  const [error, setError] = useState('');
+  const [savingId, setSavingId] = useState("");
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -47,7 +47,9 @@ export default function AdminNewsPage() {
         setItems(rows);
       } catch (err) {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'No se pudo cargar noticias');
+        setError(
+          err instanceof Error ? err.message : "No se pudo cargar noticias",
+        );
       } finally {
         if (active) setLoading(false);
       }
@@ -61,7 +63,7 @@ export default function AdminNewsPage() {
   async function onCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setCreating(true);
-    setError('');
+    setError("");
 
     try {
       const created = await api.createBackofficeNews({
@@ -78,7 +80,9 @@ export default function AdminNewsPage() {
       setItems((prev) => [created, ...prev]);
       setForm(initialForm);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo crear la noticia');
+      setError(
+        err instanceof Error ? err.message : "No se pudo crear la noticia",
+      );
     } finally {
       setCreating(false);
     }
@@ -86,7 +90,7 @@ export default function AdminNewsPage() {
 
   async function onSave(item: BackofficeNewsItem) {
     setSavingId(item.id);
-    setError('');
+    setError("");
     try {
       const updated = await api.updateBackofficeNews(item.id, {
         title: item.title,
@@ -95,27 +99,37 @@ export default function AdminNewsPage() {
         practicalImpact: item.practicalImpact,
         topic: item.topic,
         relevance: item.relevance,
-        editorialStatus: item.editorialStatus || 'draft',
+        editorialStatus: item.editorialStatus || "draft",
         correctionNote: item.correctionNote || undefined,
       });
-      setItems((prev) => prev.map((row) => (row.id === item.id ? updated : row)));
+      setItems((prev) =>
+        prev.map((row) => (row.id === item.id ? updated : row)),
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo actualizar la noticia');
+      setError(
+        err instanceof Error ? err.message : "No se pudo actualizar la noticia",
+      );
     } finally {
-      setSavingId('');
+      setSavingId("");
     }
   }
 
   async function onDelete(newsId: string) {
-    if (!window.confirm('Vas a eliminar esta noticia y sus archivos asociados. ¿Continuar?')) {
+    if (
+      !window.confirm(
+        "Vas a eliminar esta noticia y sus archivos asociados. ¿Continuar?",
+      )
+    ) {
       return;
     }
-    setError('');
+    setError("");
     try {
       await api.deleteBackofficeNews(newsId);
       setItems((prev) => prev.filter((row) => row.id !== newsId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo eliminar la noticia');
+      setError(
+        err instanceof Error ? err.message : "No se pudo eliminar la noticia",
+      );
     }
   }
 
@@ -130,52 +144,64 @@ export default function AdminNewsPage() {
   }
 
   return (
-    <main className="shell pb-16">
-      <div className="admin-shell">
-        <AdminNav />
-        <div className="space-y-5">
+    <AdminShell contentClassName="space-y-5">
       <header className="rounded-3xl border border-[var(--stroke)] bg-white p-6 shadow-card">
-        <h1 className="text-2xl font-bold text-[var(--ink)]">Administrar noticias</h1>
+        <h1 className="text-2xl font-bold text-[var(--ink)]">
+          Administrar noticias
+        </h1>
         <p className="mt-1 text-sm text-[var(--ink-soft)]">
-          Crea, edita y elimina noticias. Las generadas por automatización nacen en borrador hasta que
-          revisas la fuente. Publicado solo si el artículo respalda territorio, cifras y afirmaciones.
+          Crea, edita y elimina noticias. Las generadas por automatización nacen
+          en borrador hasta que revisas la fuente. Publicado solo si el artículo
+          respalda territorio, cifras y afirmaciones.
         </p>
       </header>
 
       <section className="rounded-2xl border border-[var(--stroke)] bg-white p-4 shadow-card">
-        <h2 className="text-lg font-semibold text-[var(--ink)]">Nueva noticia</h2>
+        <h2 className="text-lg font-semibold text-[var(--ink)]">
+          Nueva noticia
+        </h2>
         <form className="mt-3 grid gap-3 md:grid-cols-2" onSubmit={onCreate}>
           <input
             required
             placeholder="Titulo"
             value={form.title}
-            onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, title: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           />
           <input
             required
             placeholder="Fuente"
             value={form.sourceName}
-            onChange={(e) => setForm((prev) => ({ ...prev, sourceName: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, sourceName: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           />
           <input
             required
             placeholder="URL fuente"
             value={form.sourceUrl}
-            onChange={(e) => setForm((prev) => ({ ...prev, sourceUrl: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, sourceUrl: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           />
           <input
             type="datetime-local"
             required
             value={form.publishedAt}
-            onChange={(e) => setForm((prev) => ({ ...prev, publishedAt: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, publishedAt: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           />
           <select
             value={form.relevance}
-            onChange={(e) => setForm((prev) => ({ ...prev, relevance: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, relevance: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           >
             <option value="high">high</option>
@@ -185,25 +211,33 @@ export default function AdminNewsPage() {
           <input
             placeholder="Resumen"
             value={form.summary}
-            onChange={(e) => setForm((prev) => ({ ...prev, summary: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, summary: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           />
           <input
             placeholder="Tema / SEO básico"
             value={form.topic}
-            onChange={(e) => setForm((prev) => ({ ...prev, topic: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, topic: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2"
           />
           <textarea
             placeholder="Impacto práctico"
             value={form.practicalImpact}
-            onChange={(e) => setForm((prev) => ({ ...prev, practicalImpact: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, practicalImpact: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2 md:col-span-2"
           />
           <textarea
             placeholder="Cuerpo de la noticia"
             value={form.body}
-            onChange={(e) => setForm((prev) => ({ ...prev, body: e.target.value }))}
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, body: e.target.value }))
+            }
             className="rounded-xl border border-[var(--stroke)] px-3 py-2 md:col-span-2"
             rows={5}
           />
@@ -213,7 +247,7 @@ export default function AdminNewsPage() {
               disabled={creating}
               className="rounded-xl bg-[var(--green-500)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--green-700)] disabled:opacity-60"
             >
-              {creating ? 'Creando...' : 'Crear noticia'}
+              {creating ? "Creando..." : "Crear noticia"}
             </button>
           </div>
         </form>
@@ -227,14 +261,19 @@ export default function AdminNewsPage() {
 
       <section className="space-y-3">
         {items.map((item) => (
-          <article key={item.id} className="rounded-2xl border border-[var(--stroke)] bg-white p-4 shadow-card">
+          <article
+            key={item.id}
+            className="rounded-2xl border border-[var(--stroke)] bg-white p-4 shadow-card"
+          >
             <div className="grid gap-3 md:grid-cols-3">
               <input
                 value={item.title}
                 onChange={(e) =>
                   setItems((prev) =>
                     prev.map((row) =>
-                      row.id === item.id ? { ...row, title: e.target.value } : row,
+                      row.id === item.id
+                        ? { ...row, title: e.target.value }
+                        : row,
                     ),
                   )
                 }
@@ -245,7 +284,9 @@ export default function AdminNewsPage() {
                 onChange={(e) =>
                   setItems((prev) =>
                     prev.map((row) =>
-                      row.id === item.id ? { ...row, relevance: e.target.value } : row,
+                      row.id === item.id
+                        ? { ...row, relevance: e.target.value }
+                        : row,
                     ),
                   )
                 }
@@ -258,14 +299,15 @@ export default function AdminNewsPage() {
             </div>
             <div className="mt-3 grid gap-3 md:grid-cols-2">
               <select
-                value={item.editorialStatus || 'draft'}
+                value={item.editorialStatus || "draft"}
                 onChange={(e) =>
                   setItems((prev) =>
                     prev.map((row) =>
                       row.id === item.id
                         ? {
                             ...row,
-                            editorialStatus: e.target.value as BackofficeNewsItem['editorialStatus'],
+                            editorialStatus: e.target
+                              .value as BackofficeNewsItem["editorialStatus"],
                           }
                         : row,
                     ),
@@ -278,11 +320,13 @@ export default function AdminNewsPage() {
                 <option value="archived">Archivado</option>
               </select>
               <input
-                value={item.correctionNote || ''}
+                value={item.correctionNote || ""}
                 onChange={(e) =>
                   setItems((prev) =>
                     prev.map((row) =>
-                      row.id === item.id ? { ...row, correctionNote: e.target.value } : row,
+                      row.id === item.id
+                        ? { ...row, correctionNote: e.target.value }
+                        : row,
                     ),
                   )
                 }
@@ -290,23 +334,31 @@ export default function AdminNewsPage() {
                 className="rounded-xl border border-[var(--stroke)] px-3 py-2"
               />
             </div>
-            {Array.isArray(item.groundingIssues) && item.groundingIssues.length > 0 ? (
+            {Array.isArray(item.groundingIssues) &&
+            item.groundingIssues.length > 0 ? (
               <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                Anclaje a fuente: {item.groundingIssues.join(', ')}
+                Anclaje a fuente: {item.groundingIssues.join(", ")}
               </p>
             ) : null}
             <p className="mt-2 text-xs text-[var(--ink-soft)]">
-              Fuente:{' '}
-              <a href={item.itemUrl || item.sourceUrl} target="_blank" rel="noopener noreferrer" className="underline">
+              Fuente:{" "}
+              <a
+                href={item.itemUrl || item.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline"
+              >
                 {item.itemUrl || item.sourceUrl}
               </a>
             </p>
             <textarea
-              value={item.summary || ''}
+              value={item.summary || ""}
               onChange={(e) =>
                 setItems((prev) =>
                   prev.map((row) =>
-                    row.id === item.id ? { ...row, summary: e.target.value } : row,
+                    row.id === item.id
+                      ? { ...row, summary: e.target.value }
+                      : row,
                   ),
                 )
               }
@@ -315,11 +367,13 @@ export default function AdminNewsPage() {
             />
             <div className="mt-3 grid gap-3 md:grid-cols-2">
               <input
-                value={item.topic || ''}
+                value={item.topic || ""}
                 onChange={(e) =>
                   setItems((prev) =>
                     prev.map((row) =>
-                      row.id === item.id ? { ...row, topic: e.target.value } : row,
+                      row.id === item.id
+                        ? { ...row, topic: e.target.value }
+                        : row,
                     ),
                   )
                 }
@@ -327,11 +381,13 @@ export default function AdminNewsPage() {
                 className="rounded-xl border border-[var(--stroke)] px-3 py-2"
               />
               <input
-                value={item.practicalImpact || ''}
+                value={item.practicalImpact || ""}
                 onChange={(e) =>
                   setItems((prev) =>
                     prev.map((row) =>
-                      row.id === item.id ? { ...row, practicalImpact: e.target.value } : row,
+                      row.id === item.id
+                        ? { ...row, practicalImpact: e.target.value }
+                        : row,
                     ),
                   )
                 }
@@ -340,7 +396,7 @@ export default function AdminNewsPage() {
               />
             </div>
             <textarea
-              value={item.body || ''}
+              value={item.body || ""}
               onChange={(e) =>
                 setItems((prev) =>
                   prev.map((row) =>
@@ -360,7 +416,7 @@ export default function AdminNewsPage() {
                 disabled={savingId === item.id}
                 className="rounded-xl bg-[var(--green-500)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--green-700)] disabled:opacity-60"
               >
-                {savingId === item.id ? 'Guardando...' : 'Guardar'}
+                {savingId === item.id ? "Guardando..." : "Guardar"}
               </button>
               <button
                 type="button"
@@ -373,8 +429,6 @@ export default function AdminNewsPage() {
           </article>
         ))}
       </section>
-        </div>
-      </div>
-    </main>
+    </AdminShell>
   );
 }

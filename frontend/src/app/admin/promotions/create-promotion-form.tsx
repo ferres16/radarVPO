@@ -1,33 +1,35 @@
-'use client';
+"use client";
 
-import { useRouter } from 'next/navigation';
-import { useState } from 'react';
-import { api } from '@/lib/api';
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { api } from "@/lib/api";
 
 export function CreatePromotionForm() {
   const router = useRouter();
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState("");
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
 
   async function handleCreate() {
     if (!title.trim()) {
-      setError('El título de la promoción es obligatorio.');
+      setError("El título de la promoción es obligatorio.");
       return;
     }
 
     setCreating(true);
-    setError('');
+    setError("");
 
     try {
       await api.createBackofficePromotion({
         title: title.trim(),
-        status: 'published_unreviewed',
+        status: "published_unreviewed",
       });
-      setTitle('');
+      setTitle("");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo crear la promoción');
+      setError(
+        err instanceof Error ? err.message : "No se pudo crear la promoción",
+      );
     } finally {
       setCreating(false);
     }
@@ -48,7 +50,7 @@ export function CreatePromotionForm() {
           disabled={creating}
           className="rounded-2xl bg-[var(--green-700)] px-5 py-3 text-sm font-bold text-white hover:bg-[var(--green-900)] disabled:opacity-60"
         >
-          {creating ? 'Creando...' : 'Crear promoción'}
+          {creating ? "Creando..." : "Crear promoción"}
         </button>
       </div>
       {error ? <p className="text-sm text-red-700">{error}</p> : null}

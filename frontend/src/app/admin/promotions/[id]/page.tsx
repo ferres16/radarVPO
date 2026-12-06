@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useParams } from 'next/navigation';
-import { AdminNav } from '@/components/admin-nav';
+import { AdminShell } from '@/components/admin-shell';
 import { ButtonLink, PageHero, SectionHeader, SurfaceCard } from '@/components/design-system';
 import { api } from '@/lib/api';
 import { PromotionDetail, PromotionDocument } from '@/types';
@@ -156,11 +156,8 @@ export default function AdminPromotionEditPage() {
   const publishedOn = promotion.publishedAt ? promotion.publishedAt.slice(0, 10) : null;
 
   return (
-    <main className="shell pb-16">
-      <div className="admin-shell">
-        <AdminNav />
-        <div className="space-y-5">
-          <PageHero
+    <AdminShell contentClassName="space-y-5">
+<PageHero
             eyebrow="Promoción"
             title={promotion.title}
             description="La web pública muestra el PDF oficial con una cabecera mínima. Aquí solo se editan metadatos de listado y los documentos asociados. Los bloques estructurados históricos se conservan en base de datos y ya no se editan."
@@ -359,9 +356,7 @@ export default function AdminPromotionEditPage() {
               ) : null}
             </section>
           ) : null}
-        </div>
-      </div>
-    </main>
+        </AdminShell>
   );
 }
 
