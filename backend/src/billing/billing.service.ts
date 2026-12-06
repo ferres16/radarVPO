@@ -1,6 +1,7 @@
 import * as https from 'node:https';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -1654,20 +1655,58 @@ export class BillingService {
   }
 
   private async resolveDisputeBillingContext(dispute: Stripe.Dispute) {
-    const paymentIntentId =
+    let paymentIntentId =
       typeof dispute.payment_intent === 'string'
         ? dispute.payment_intent
         : (dispute.payment_intent?.id ?? null);
-    const charge =
+
+    let customerId: string | null = null;
+    const expandedCharge =
       typeof dispute.charge === 'object' && dispute.charge
         ? dispute.charge
         : null;
-    const customerId =
-      charge && typeof charge.customer === 'string'
-        ? charge.customer
-        : charge && typeof charge.customer === 'object'
-          ? (charge.customer?.id ?? null)
-          : null;
+    const chargeId =
+      typeof dispute.charge === 'string'
+        ? dispute.charge
+        : (expandedCharge?.id ?? null);
+
+    if (expandedCharge) {
+      customerId =
+        typeof expandedCharge.customer === 'string'
+          ? expandedCharge.customer
+          : (expandedCharge.customer?.id ?? null);
+      if (!paymentIntentId) {
+        paymentIntentId =
+          typeof expandedCharge.payment_intent === 'string'
+            ? expandedCharge.payment_intent
+            : (expandedCharge.payment_intent?.id ?? null);
+      }
+    } else if (chargeId) {
+      // Stripe envía charge como id; hay que resolver customer/PI para PRO.
+      const stripe = await this.getStripe();
+      if (stripe) {
+        try {
+          const charge = await stripe.charges.retrieve(chargeId);
+          customerId =
+            typeof charge.customer === 'string'
+              ? charge.customer
+              : (charge.customer?.id ?? null);
+          if (!paymentIntentId) {
+            paymentIntentId =
+              typeof charge.payment_intent === 'string'
+                ? charge.payment_intent
+                : (charge.payment_intent?.id ?? null);
+          }
+        } catch (error) {
+          this.logger.warn(
+            `Dispute charge lookup failed (${chargeId}): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+
     return this.resolveBillingContext({ paymentIntentId, customerId });
   }
 
@@ -1818,6 +1857,7 @@ export class BillingService {
 
   /**
    * Aprueba el caso y aplica la acción recomendada (idempotente si ya applied).
+   * Claim atómico pending→approved para evitar carrera con reject.
    */
   async approveBillingOpsCase(caseId: string, adminUserId: string) {
     const existing = await this.prisma.billingOpsCase.findUnique({
@@ -1829,6 +1869,32 @@ export class BillingService {
     }
     if (existing.status === BillingOpsCaseStatus.rejected) {
       throw new BadRequestException('El caso ya fue rechazado.');
+    }
+
+    if (existing.status === BillingOpsCaseStatus.pending) {
+      const claimed = await this.prisma.billingOpsCase.updateMany({
+        where: { id: caseId, status: BillingOpsCaseStatus.pending },
+        data: {
+          status: BillingOpsCaseStatus.approved,
+          decidedByUserId: adminUserId,
+          decidedAt: new Date(),
+        },
+      });
+      if (claimed.count === 0) {
+        const cur = await this.prisma.billingOpsCase.findUnique({
+          where: { id: caseId },
+        });
+        if (!cur) throw new NotFoundException('Caso no encontrado');
+        if (cur.status === BillingOpsCaseStatus.applied) return cur;
+        if (cur.status === BillingOpsCaseStatus.rejected) {
+          throw new BadRequestException('El caso ya fue rechazado.');
+        }
+        throw new ConflictException(
+          'El caso está siendo procesado por otro administrador.',
+        );
+      }
+    } else if (existing.status !== BillingOpsCaseStatus.approved) {
+      throw new ConflictException('Estado de caso no aprobable.');
     }
 
     await this.applyBillingOpsAction(existing.recommendedAction, {
@@ -1843,7 +1909,7 @@ export class BillingService {
         status: BillingOpsCaseStatus.applied,
         appliedAction: existing.recommendedAction,
         decidedByUserId: adminUserId,
-        decidedAt: new Date(),
+        decidedAt: existing.decidedAt ?? new Date(),
         appliedAt: new Date(),
       },
     });
@@ -1878,14 +1944,38 @@ export class BillingService {
     if (existing.status === BillingOpsCaseStatus.rejected) {
       return existing;
     }
+    if (existing.status === BillingOpsCaseStatus.approved) {
+      throw new ConflictException(
+        'El caso ya fue aprobado; no se puede rechazar.',
+      );
+    }
 
-    const updated = await this.prisma.billingOpsCase.update({
-      where: { id: caseId },
+    const rejected = await this.prisma.billingOpsCase.updateMany({
+      where: { id: caseId, status: BillingOpsCaseStatus.pending },
       data: {
         status: BillingOpsCaseStatus.rejected,
         decidedByUserId: adminUserId,
         decidedAt: new Date(),
       },
+    });
+    if (rejected.count === 0) {
+      const cur = await this.prisma.billingOpsCase.findUnique({
+        where: { id: caseId },
+      });
+      if (!cur) throw new NotFoundException('Caso no encontrado');
+      if (cur.status === BillingOpsCaseStatus.rejected) return cur;
+      if (cur.status === BillingOpsCaseStatus.applied) {
+        throw new BadRequestException(
+          'El caso ya aplicó entitlements; no se puede rechazar.',
+        );
+      }
+      throw new ConflictException(
+        'El caso está siendo procesado por otro administrador.',
+      );
+    }
+
+    const updated = await this.prisma.billingOpsCase.findUniqueOrThrow({
+      where: { id: caseId },
     });
 
     await this.prisma.auditLog.create({
@@ -1959,6 +2049,10 @@ export class BillingService {
         },
         data: { status: SubscriptionStatus.expired },
       });
+      // Cancelación inmediata en Stripe para que syncSubscription no restaure PRO.
+      await this.cancelStripeSubscriptionsImmediately(ctx.userId);
+      // Pack 3m: revocar también la guía bundled (sin purchase de curso).
+      await this.setPackGuideAccess(ctx.userId, false);
       return;
     }
 
@@ -1976,6 +2070,108 @@ export class BillingService {
           where: { id: latest.id },
           data: { status: SubscriptionStatus.active },
         });
+      }
+      await this.setPackGuideAccess(ctx.userId, true);
+    }
+  }
+
+  /** Activa/desactiva la guía del pack PRO (acceso sin purchase de curso). */
+  private async setPackGuideAccess(userId: string, isActive: boolean) {
+    const pack = await this.promoRules.getProPack3m();
+    const commerce = await this.commerce.getSettings();
+    const guideSlug =
+      pack?.guideSlug || commerce.proPackGuideSlug || 'vpo-inicial';
+    const guide = await this.prisma.course.findUnique({
+      where: { slug: guideSlug },
+      select: { id: true },
+    });
+    if (!guide) return;
+
+    if (isActive) {
+      await this.prisma.userCourseAccess.upsert({
+        where: {
+          userId_courseId: { userId, courseId: guide.id },
+        },
+        create: {
+          userId,
+          courseId: guide.id,
+          isActive: true,
+          activatedByAdmin: false,
+        },
+        update: {
+          isActive: true,
+        },
+      });
+      return;
+    }
+
+    await this.prisma.userCourseAccess.updateMany({
+      where: {
+        userId,
+        courseId: guide.id,
+        activatedByAdmin: false,
+      },
+      data: { isActive: false },
+    });
+  }
+
+  /** Cancela suscripciones Stripe de inmediato (refund/dispute revoke_pro). */
+  private async cancelStripeSubscriptionsImmediately(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true, stripeCustomerId: true },
+    });
+    if (!user) return;
+
+    const stripe = await this.getStripe();
+    if (!stripe) {
+      this.logger.warn(
+        `revoke_pro: Stripe no configurado; solo se actualizó estado local (${userId})`,
+      );
+      return;
+    }
+
+    let customerId = user.stripeCustomerId?.trim() || null;
+    if (!customerId) {
+      const matches = await stripe.customers.list({
+        email: user.email,
+        limit: 3,
+      });
+      customerId = matches.data[0]?.id ?? null;
+      if (customerId) {
+        await this.prisma.user.update({
+          where: { id: userId },
+          data: { stripeCustomerId: customerId },
+        });
+      }
+    }
+    if (!customerId) {
+      this.logger.warn(
+        `revoke_pro: sin customer Stripe para usuario ${userId}`,
+      );
+      return;
+    }
+
+    const subscriptions = await stripe.subscriptions.list({
+      customer: customerId,
+      status: 'all',
+      limit: 20,
+    });
+    const cancelable = subscriptions.data.filter((subscription) =>
+      ['active', 'trialing', 'past_due', 'unpaid'].includes(
+        subscription.status,
+      ),
+    );
+
+    for (const subscription of cancelable) {
+      try {
+        await stripe.subscriptions.cancel(subscription.id);
+      } catch (error) {
+        this.logger.warn(
+          `revoke_pro: fallo cancelando ${subscription.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }
     }
   }

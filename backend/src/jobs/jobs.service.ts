@@ -10,10 +10,7 @@ import {
   RETENTION_DAYS,
   retentionCutoff,
 } from './data-retention';
-import {
-  releaseJobAdvisoryLock,
-  tryAcquireJobAdvisoryLock,
-} from './job-advisory-lock';
+import { tryAcquireJobAdvisoryXactLock } from './job-advisory-lock';
 
 const inMemoryLocks = new Set<string>();
 
@@ -247,52 +244,58 @@ export class JobsService implements OnApplicationBootstrap {
       return;
     }
 
-    // Lock de sesión Postgres: seguro con varias réplicas (antes solo job_runs).
-    const acquired = await tryAcquireJobAdvisoryLock(this.prisma, jobName);
-    if (!acquired) {
-      this.logger.warn(`Job skipped by advisory lock: ${jobName}`);
-      return;
-    }
+    // xact lock: misma conexión del interactive transaction (seguro con pool).
+    // Se libera al commit/rollback; timeout alto para scrapes largos.
+    const outcome = await this.prisma.$transaction(
+      async (tx) => {
+        const acquired = await tryAcquireJobAdvisoryXactLock(tx, jobName);
+        if (!acquired) {
+          return { skipped: true as const };
+        }
 
-    inMemoryLocks.add(jobName);
-    const run = await this.prisma.jobRun.create({
-      data: {
-        jobName,
-        status: 'running',
-        startedAt: new Date(),
+        inMemoryLocks.add(jobName);
+        const run = await this.prisma.jobRun.create({
+          data: {
+            jobName,
+            status: 'running',
+            startedAt: new Date(),
+          },
+        });
+
+        try {
+          const result = await execute();
+          await this.prisma.jobRun.update({
+            where: { id: run.id },
+            data: {
+              status: 'success',
+              finishedAt: new Date(),
+              resultJson: result as Prisma.InputJsonValue,
+            },
+          });
+          return { skipped: false as const };
+        } catch (error) {
+          await this.prisma.jobRun.update({
+            where: { id: run.id },
+            data: {
+              status: 'failed',
+              finishedAt: new Date(),
+              errorMessage: error instanceof Error ? error.message : 'unknown',
+            },
+          });
+          await this.recordFailure(jobName, run.id, error);
+          throw error;
+        } finally {
+          inMemoryLocks.delete(jobName);
+        }
       },
-    });
+      {
+        maxWait: 5_000,
+        timeout: 30 * 60 * 1000,
+      },
+    );
 
-    try {
-      const result = await execute();
-      await this.prisma.jobRun.update({
-        where: { id: run.id },
-        data: {
-          status: 'success',
-          finishedAt: new Date(),
-          resultJson: result as Prisma.InputJsonValue,
-        },
-      });
-    } catch (error) {
-      await this.prisma.jobRun.update({
-        where: { id: run.id },
-        data: {
-          status: 'failed',
-          finishedAt: new Date(),
-          errorMessage: error instanceof Error ? error.message : 'unknown',
-        },
-      });
-
-      await this.recordFailure(jobName, run.id, error);
-    } finally {
-      inMemoryLocks.delete(jobName);
-      await releaseJobAdvisoryLock(this.prisma, jobName).catch((error) => {
-        this.logger.warn(
-          `Advisory unlock failed for ${jobName}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      });
+    if (outcome.skipped) {
+      this.logger.warn(`Job skipped by advisory lock: ${jobName}`);
     }
   }
 

@@ -1,7 +1,6 @@
 import {
   advisoryLockKeysForJob,
-  releaseJobAdvisoryLock,
-  tryAcquireJobAdvisoryLock,
+  tryAcquireJobAdvisoryXactLock,
   type AdvisoryLockClient,
 } from '../job-advisory-lock';
 
@@ -16,7 +15,7 @@ describe('job-advisory-lock', () => {
     expect(Number.isInteger(a[1])).toBe(true);
   });
 
-  it('reports acquired=false when pg_try_advisory_lock returns false', async () => {
+  it('reports acquired=false when pg_try_advisory_xact_lock returns false', async () => {
     const calls: unknown[][] = [];
     const client: AdvisoryLockClient = {
       $queryRawUnsafe: <T>(_q: string, ...values: unknown[]) => {
@@ -25,12 +24,12 @@ describe('job-advisory-lock', () => {
       },
     };
     await expect(
-      tryAcquireJobAdvisoryLock(client, 'check_promotions'),
+      tryAcquireJobAdvisoryXactLock(client, 'check_promotions'),
     ).resolves.toBe(false);
     expect(calls[0]).toEqual(advisoryLockKeysForJob('check_promotions'));
   });
 
-  it('acquires and releases with the same keys', async () => {
+  it('acquires with xact lock SQL', async () => {
     const seen: string[] = [];
     const client: AdvisoryLockClient = {
       $queryRawUnsafe: <T>(query: string, ...values: unknown[]) => {
@@ -39,13 +38,10 @@ describe('job-advisory-lock', () => {
       },
     };
     await expect(
-      tryAcquireJobAdvisoryLock(client, 'send_reminders'),
+      tryAcquireJobAdvisoryXactLock(client, 'send_reminders'),
     ).resolves.toBe(true);
-    await releaseJobAdvisoryLock(client, 'send_reminders');
+    expect(seen[0]).toContain('pg_try_advisory_xact_lock');
     const keys = advisoryLockKeysForJob('send_reminders');
-    expect(seen[0]).toContain('pg_try_advisory_lock');
-    expect(seen[1]).toContain('pg_advisory_unlock');
     expect(seen[0]).toContain(String(keys[0]));
-    expect(seen[1]).toContain(String(keys[0]));
   });
 });
