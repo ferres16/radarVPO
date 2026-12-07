@@ -1,34 +1,48 @@
-import { shortenAlertTitle } from '@/lib/alert-title';
+import { shortenAlertTitle } from "@/lib/alert-title";
 import {
   CATALUNYA_MUNICIPALITIES,
   cleanMunicipalityRaw,
   resolveMunicipalityLabel,
-} from '@/lib/municipalities';
+} from "@/lib/municipalities";
 
-const SMALL_WORDS = new Set(['i', 'de', 'del', 'dels', 'la', 'les', 'el', 'els', 'l', 'd', 'en', 'al']);
+const SMALL_WORDS = new Set([
+  "i",
+  "de",
+  "del",
+  "dels",
+  "la",
+  "les",
+  "el",
+  "els",
+  "l",
+  "d",
+  "en",
+  "al",
+]);
 
-const REJECTED = /^(catalunya|cataluña|termini|dies|días|anunci|plazo|detalls|procediment|adjudicacio|adjudicación|vigor|venda|venta|lloguer|alquiler|hpo|vpo|slu|sl|sa)$/i;
+const REJECTED =
+  /^(catalunya|cataluña|termini|dies|días|anunci|plazo|detalls|procediment|adjudicacio|adjudicación|vigor|venda|venta|lloguer|alquiler|hpo|vpo|slu|sl|sa)$/i;
 
 function stripDiacritics(value: string) {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
 
 function normalizeKey(value: string) {
   return stripDiacritics(cleanMunicipalityRaw(value))
     .toLowerCase()
-    .replace(/[^a-z0-9\s'-]/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9\s'-]/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
 export function titleCaseMunicipality(value: string): string {
   const cleaned = cleanMunicipalityRaw(value);
-  if (!cleaned) return '';
+  if (!cleaned) return "";
   return cleaned
     .split(/\s+/)
     .map((word, index) => {
       const lower = word.toLowerCase();
-      if (index > 0 && SMALL_WORDS.has(lower.replace(/'/g, ''))) return lower;
+      if (index > 0 && SMALL_WORDS.has(lower.replace(/'/g, ""))) return lower;
       if (/^d'/i.test(word)) {
         return `d'${word.slice(2, 3).toUpperCase()}${word.slice(3).toLowerCase()}`;
       }
@@ -37,17 +51,22 @@ export function titleCaseMunicipality(value: string): string {
       }
       return lower.charAt(0).toUpperCase() + lower.slice(1);
     })
-    .join(' ');
+    .join(" ");
 }
 
 /**
  * Extrae municipio del título de alerta aunque la BBDD no lo tenga bien guardado.
  * Formato típico: "… promoguts per EMPRESA a MUNICIPI"
  */
-export function extractMunicipalityFromAlertTitle(title: string): string | null {
+export function extractMunicipalityFromAlertTitle(
+  title: string,
+): string | null {
   const text = shortenAlertTitle(title);
 
   const patterns = [
+    // "… situats al carrer X, 10-14, de Montgat"
+    /\bsituats?\s+.+?,\s*de\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
+    /,\s*de\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
     /\bpromoguts?\s+per\s+.+\s+a\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
     /\bpromovidos?\s+por\s+.+\s+en\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
     /\ba\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
@@ -56,7 +75,7 @@ export function extractMunicipalityFromAlertTitle(title: string): string | null 
 
   for (const pattern of patterns) {
     const match = text.match(pattern);
-    const raw = match?.[1]?.trim().replace(/[.,;:]+$/, '');
+    const raw = match?.[1]?.trim().replace(/[.,;:]+$/, "");
     if (!raw || REJECTED.test(raw)) continue;
 
     const fromCatalog = resolveMunicipalityLabel(raw);
@@ -75,13 +94,25 @@ export function extractMunicipalityFromAlertTitle(title: string): string | null 
   return null;
 }
 
-/** Etiqueta visible: BBDD canónica, o extracción desde el título. */
+/** Etiqueta visible: prioriza municipio del título (más fiable que un match erróneo en BBDD). */
 export function resolveAlertMunicipality(alert: {
   title: string;
   municipality?: string | null;
   municipalityId?: string | null;
 }): string | null {
-  const fromFields = resolveMunicipalityLabel(alert.municipality, alert.municipalityId).trim();
+  const fromTitle = extractMunicipalityFromAlertTitle(alert.title);
+  if (fromTitle) {
+    const titleKnown = CATALUNYA_MUNICIPALITIES.find(
+      (item) => normalizeKey(item.name) === normalizeKey(fromTitle),
+    );
+    // Título con municipio de catálogo gana a un valor BBDD (p. ej. Barcelona del promotor).
+    if (titleKnown) return titleKnown.name;
+  }
+
+  const fromFields = resolveMunicipalityLabel(
+    alert.municipality,
+    alert.municipalityId,
+  ).trim();
   if (fromFields && !REJECTED.test(fromFields)) {
     const known = CATALUNYA_MUNICIPALITIES.find(
       (item) =>
@@ -95,5 +126,5 @@ export function resolveAlertMunicipality(alert: {
     }
     return fromFields;
   }
-  return extractMunicipalityFromAlertTitle(alert.title);
+  return fromTitle;
 }

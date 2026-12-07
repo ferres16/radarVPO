@@ -37,6 +37,22 @@ describe('municipality normalization', () => {
     expect(inferred.needsReview).toBe(false);
   });
 
+  it('prefers situats … de Montgat over Habitatge Metròpolis Barcelona', () => {
+    const title =
+      "Anunci Inici Procediment d’Adjudicació d’habitatges d'HPO en règim de lloguer promoguts per Habitatge Metròpolis Barcelona, S.A., situats al carrer Joanot Martorell, 10-14, de Montgat";
+    expect(extractMunicipalityFromAlertTitle(title).canonicalName).toBe(
+      'Montgat',
+    );
+    expect(inferMunicipalityFromText(title).canonicalName).toBe('Montgat');
+    expect(inferMunicipalityFromText(title).canonicalId).toBe('montgat');
+  });
+
+  it('does not treat street surname Martorell as the municipality', () => {
+    const title =
+      'Habitatges situats al carrer Joanot Martorell, 10-14, de Montgat';
+    expect(inferMunicipalityFromText(title).canonicalName).toBe('Montgat');
+  });
+
   it('finds Arenys de Mar at end of phrasing', () => {
     expect(
       inferMunicipalityFromText('Habitatges a Arenys de Mar').canonicalName,

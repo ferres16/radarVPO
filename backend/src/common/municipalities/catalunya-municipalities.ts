@@ -437,9 +437,12 @@ function finalizeCandidate(rawValue: string): MunicipalityNormalization {
   };
 }
 
+const PLACE_NAME = "[A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\\s-]{1,80}";
+
 /**
  * Extracción prioritaria para títulos de alerta del Registre:
  * "… promoguts per EMPRESA a MUNICIPI"
+ * "… situats al carrer X, de MUNICIPI"
  */
 export function extractMunicipalityFromAlertTitle(
   title: string,
@@ -451,18 +454,23 @@ export function extractMunicipalityFromAlertTitle(
     .trim();
 
   const patterns = [
-    /\bpromoguts?\s+per\s+.+\s+a\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\bpromovidos?\s+por\s+.+\s+en\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\ba\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\ben\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /al\s+municipi\s+d(?:e|')\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})/i,
-    /al\s+municipio\s+de\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})/i,
+    // Dirección al final: "… situats al carrer Joanot Martorell, 10-14, de Montgat"
+    new RegExp(`\\bsituats?\\s+.+?,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
+    new RegExp(`,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
+    new RegExp(`\\bpromoguts?\\s+per\\s+.+\\s+a\\s+(${PLACE_NAME})$`, 'i'),
+    new RegExp(`\\bpromovidos?\\s+por\\s+.+\\s+en\\s+(${PLACE_NAME})$`, 'i'),
+    new RegExp(`\\ba\\s+(${PLACE_NAME})$`, 'i'),
+    new RegExp(`\\ben\\s+(${PLACE_NAME})$`, 'i'),
+    new RegExp(`al\\s+municipi\\s+d(?:e|')\\s+(${PLACE_NAME})`, 'i'),
+    new RegExp(`al\\s+municipio\\s+de\\s+(${PLACE_NAME})`, 'i'),
   ];
 
   for (const pattern of patterns) {
     const match = text.match(pattern);
     const value = match?.[1]?.trim().replace(/[.,;:]+$/, '');
     if (!value || isRejectedMunicipalityToken(value)) continue;
+    // Evita capturar restos de dirección ("Joanot Martorell, 10-14") como municipio.
+    if (looksLikeStreetOrNoise(value) || /\d/.test(value)) continue;
     const finalized = finalizeCandidate(value);
     if (finalized.canonicalName) return finalized;
   }
@@ -476,35 +484,108 @@ export function extractMunicipalityFromAlertTitle(
   };
 }
 
+type ScoredMunicipalityHit = {
+  item: CanonicalMunicipality;
+  index: number;
+  score: number;
+};
+
+/**
+ * Puntúa apariciones en catálogo: prioriza contexto de ubicación y penaliza
+ * nombres dentro del promotor ("Habitatge Metròpolis Barcelona") o de calles
+ * ("carrer Joanot Martorell").
+ */
+function scoreCatalogHits(text: string): ScoredMunicipalityHit[] {
+  const original = text.replace(/\s+/g, ' ').trim();
+  const haystack = normalizeKey(original);
+  if (!haystack) return [];
+
+  // Mapa de offsets aproximado haystack→original no hace falta; trabajamos en haystack.
+  const promoterMatch = haystack.match(
+    /\bpromoguts?\s+per\b|\bpromovidos?\s+por\b/,
+  );
+  const promoterStart = promoterMatch?.index ?? -1;
+  const locationCue = haystack.search(
+    /\bsituats?\b|\bal\s+carrer\b|\bcalle\b|\bavinguda\b|\bmunicipi\b|\bmunicipio\b/,
+  );
+
+  const hits: ScoredMunicipalityHit[] = [];
+  for (const item of CATALUNYA_MUNICIPALITIES) {
+    const nameKey = normalizeKey(item.name);
+    if (nameKey.length < 4) continue;
+    const re = new RegExp(
+      `(?:^|\\s)(${nameKey.replace(/\s+/g, '\\s+')})(?=\\s|$|\\.|,|;)`,
+      'gi',
+    );
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(haystack))) {
+      const index = match.index + (match[0].startsWith(' ') ? 1 : 0);
+      const before = haystack.slice(Math.max(0, index - 48), index);
+      let score = nameKey.length;
+
+      if (/(?:^|\s)(?:de|del|dels|d'|en|a|al)\s+$/i.test(before)) {
+        score += 50;
+      }
+      if (
+        /\bsituats?\b/i.test(before) ||
+        (locationCue >= 0 && index >= locationCue)
+      ) {
+        score += 40;
+      }
+      // Cerca del final del texto (ubicación suele ir al final del anuncio).
+      if (index >= Math.max(0, haystack.length - 80)) {
+        score += 35;
+      }
+      // Dentro del bloque del promotor, antes de la ubicación → falso positivo típico.
+      if (
+        promoterStart >= 0 &&
+        index > promoterStart &&
+        (locationCue < 0 || index < locationCue)
+      ) {
+        score -= 120;
+      }
+      // "carrer … Martorell" no es el municipio Martorell.
+      if (
+        /\b(?:carrer|calle|avinguda|avda|passeig|placa|plaça|camino|cami)\b.{0,40}$/i.test(
+          before,
+        )
+      ) {
+        score -= 100;
+      }
+
+      hits.push({ item, index, score });
+    }
+  }
+
+  return hits;
+}
+
 /** Extrae el mejor candidato municipal desde un bloque de texto (título + cuerpo). */
 export function inferMunicipalityFromText(
   text: string,
 ): MunicipalityNormalization {
   const fromTitle = extractMunicipalityFromAlertTitle(text);
-  if (fromTitle.canonicalName) {
+  if (fromTitle.canonicalId && fromTitle.canonicalName) {
     return fromTitle;
   }
 
-  // Búsqueda directa de nombres canónicos (más largos primero).
-  const haystack = normalizeKey(text);
-  const ranked = [...CATALUNYA_MUNICIPALITIES].sort(
-    (a, b) => normalizeKey(b.name).length - normalizeKey(a.name).length,
+  const hits = scoreCatalogHits(text);
+  hits.sort(
+    (a, b) => b.score - a.score || b.item.name.length - a.item.name.length,
   );
-  for (const item of ranked) {
-    const nameKey = normalizeKey(item.name);
-    if (nameKey.length < 4) continue;
-    const re = new RegExp(
-      `(?:^|\\s)${nameKey.replace(/\s+/g, '\\s+')}(?:\\s|$|\\.|,)`,
-      'i',
-    );
-    if (re.test(haystack)) {
-      return {
-        raw: item.name,
-        canonicalId: item.id,
-        canonicalName: item.name,
-        needsReview: false,
-      };
-    }
+  const best = hits[0];
+  if (best && best.score > 0) {
+    return {
+      raw: best.item.name,
+      canonicalId: best.item.id,
+      canonicalName: best.item.name,
+      needsReview: false,
+    };
+  }
+
+  // Si el patrón de título encontró un display desconocido, respétalo.
+  if (fromTitle.canonicalName) {
+    return fromTitle;
   }
 
   return {
