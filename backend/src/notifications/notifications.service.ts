@@ -30,6 +30,10 @@ import {
   hasIncompleteRender,
   renderTemplate,
 } from './message-vars';
+import {
+  looksLikePhoneSmsSender,
+  resolveBrevoSmsSender,
+} from './brevo-sms-sender';
 import { prepareSms, type PreparedSms } from './sms-content';
 import { promotionSmsLink, smsLink } from './short-link';
 import { MESSAGE_TEMPLATE_SEEDS } from '../commerce/message-templates.defaults';
@@ -121,16 +125,6 @@ function templateKeyToKind(key: string): ProNotifyKind {
   if (key === 'pro.reminder_7d') return 'reminder_7d';
   if (key === 'pro.reminder_1d') return 'reminder_1d';
   return 'new_alert';
-}
-
-/** Remitente alfanumérico Brevo: 3–11 letras/números (sin +34…). */
-function resolveBrevoSmsSender(raw?: string) {
-  const fallback = 'RadarVPOPro';
-  const cleaned = (raw || fallback).replace(/[^A-Za-z0-9 ]/g, '').trim();
-  if (!cleaned) return fallback;
-  if (cleaned.length <= 11) return cleaned;
-  const compact = cleaned.replace(/\s+/g, '');
-  return (compact || fallback).slice(0, 11);
 }
 
 type ProAlertPromotion = Pick<
@@ -242,7 +236,7 @@ export type ProAlertDispatchResult = {
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
   private readonly apiKey = process.env.BREVO_API_KEY;
-  /** Remitente alfanumérico Brevo (máx. 11 chars). "RadarVPO PRO" → RadarVPOPro. */
+  /** Remitente alfanumérico Brevo (máx. 11 chars). Teléfonos se rechazan → RadarVPOPro. */
   private readonly smsSender = resolveBrevoSmsSender(
     process.env.BREVO_SMS_SENDER,
   );
@@ -259,6 +253,12 @@ export class NotificationsService {
     if (!isProductionAppEnv() && messagingAllowlist() === null) {
       this.logger.warn(
         `APP_ENV=${process.env.APP_ENV} sin MESSAGING_ALLOWLIST: los emails/SMS no están filtrados`,
+      );
+    }
+    const configuredSmsSender = process.env.BREVO_SMS_SENDER?.trim();
+    if (configuredSmsSender && looksLikePhoneSmsSender(configuredSmsSender)) {
+      this.logger.warn(
+        `BREVO_SMS_SENDER parece un teléfono; se usará ${this.smsSender}. Configura un remitente alfanumérico aprobado en Brevo (p. ej. RadarVPOPro).`,
       );
     }
   }
