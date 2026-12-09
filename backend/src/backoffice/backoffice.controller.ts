@@ -128,6 +128,11 @@ export class BackofficeController {
     return this.backofficeService.syncProSmsAlerts(user.sub);
   }
 
+  @Post('sms-ops/test-sender')
+  testSmsSender(@CurrentUser() user: CurrentUserPayload) {
+    return this.backofficeService.sendSmsSenderProbe(user.sub);
+  }
+
   @Get('notifications/pro-alerts/preview')
   previewProNotification(@Query() query: PreviewProNotificationDto) {
     return this.backofficeService.previewProNotification(

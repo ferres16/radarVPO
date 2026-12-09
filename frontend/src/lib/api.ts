@@ -376,6 +376,13 @@ export const api = {
     request<SmsSyncResult>('/backoffice/sms-ops/sync', { method: 'POST' }),
   confirmMyBackofficeProSms: () =>
     request<SmsSyncResult>('/backoffice/sms-ops/confirm-me', { method: 'POST' }),
+  testBackofficeSmsSender: () =>
+    request<{
+      smsSent: boolean;
+      sender: string;
+      recipientMasked: string | null;
+      reason?: string;
+    }>('/backoffice/sms-ops/test-sender', { method: 'POST' }),
   dispatchProAlertNotifications: (force = false) =>
     request<{
       skipped: boolean;

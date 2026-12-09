@@ -1056,6 +1056,30 @@ export default function AdminSmsPage() {
             disabled={Boolean(busy)}
             onClick={() =>
               void runAction(
+                "test-sender",
+                () => api.testBackofficeSmsSender(),
+                (result) => {
+                  const r = result as Awaited<
+                    ReturnType<typeof api.testBackofficeSmsSender>
+                  >;
+                  if (r.smsSent) {
+                    return `SMS de prueba enviado con sender «${r.sender}» a ${r.recipientMasked ?? "tu móvil"}. Revisa el hilo: debe verse el nombre, no un +34.`;
+                  }
+                  return `No se pudo enviar la prueba (sender «${r.sender}»)${r.reason ? `: ${r.reason}` : "."}`;
+                },
+              )
+            }
+            className="rounded-full bg-[var(--green-700)] px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
+          >
+            {busy === "test-sender"
+              ? "Enviando prueba…"
+              : "Probar remitente SMS (1 SMS a mí)"}
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(busy)}
+            onClick={() =>
+              void runAction(
                 "confirm-me",
                 () => api.confirmMyBackofficeProSms(),
                 (result) => {
@@ -1066,7 +1090,7 @@ export default function AdminSmsPage() {
                 },
               )
             }
-            className="rounded-full bg-[var(--green-700)] px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
+            className="rounded-full border border-[var(--stroke)] bg-white px-4 py-2 text-sm font-bold text-[var(--ink)] disabled:opacity-60"
           >
             {busy === "confirm-me"
               ? "Enviando…"

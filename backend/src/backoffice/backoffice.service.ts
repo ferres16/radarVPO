@@ -686,6 +686,11 @@ export class BackofficeService {
     });
   }
 
+  /** Un SMS de prueba al admin autenticado (comprueba remitente Brevo). */
+  sendSmsSenderProbe(adminUserId: string) {
+    return this.notificationsService.sendSmsSenderProbe(adminUserId);
+  }
+
   async dispatchPendingProAlertNotifications(force = false) {
     return this.notificationsService.notifyProUsersForPendingAlerts(20, {
       force,

@@ -2213,6 +2213,76 @@ export class NotificationsService {
   }
 
   /**
+   * Un solo SMS de prueba al móvil del admin (no masivo).
+   * sourceRef único → no lo bloquea la idempotencia de confirmación PRO.
+   */
+  async sendSmsSenderProbe(userId: string): Promise<{
+    smsSent: boolean;
+    sender: string;
+    recipientMasked: string | null;
+    reason?: string;
+  }> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, phone: true, emailVerifiedAt: true },
+    });
+    if (!user) {
+      return {
+        smsSent: false,
+        sender: this.smsSender,
+        recipientMasked: null,
+        reason: 'user_not_found',
+      };
+    }
+    if (!user.emailVerifiedAt) {
+      return {
+        smsSent: false,
+        sender: this.smsSender,
+        recipientMasked: null,
+        reason: 'email_not_verified',
+      };
+    }
+    const phone = normalizePhoneForSms(user.phone);
+    if (!phone) {
+      return {
+        smsSent: false,
+        sender: this.smsSender,
+        recipientMasked: null,
+        reason: 'no_phone',
+      };
+    }
+
+    const masked = `${phone.slice(0, 5)}…${phone.slice(-3)}`;
+    const sourceRef = `sms_sender_probe:${userId}:${Date.now()}`;
+    const content = fitSmsContent(
+      'Radar VPO PRO: prueba de remitente SMS. Si lees esto, el envio funciona.',
+      smsLink(this.publicSiteUrl, '/account'),
+    );
+    const smsSent = await this.sendSms(
+      {
+        sender: this.smsSender,
+        recipient: phone,
+        content,
+        type: 'transactional',
+      },
+      sourceRef,
+      {
+        context: {
+          trigger: 'sms_sender_probe',
+          userId,
+          sender: this.smsSender,
+        },
+      },
+    );
+    return {
+      smsSent,
+      sender: this.smsSender,
+      recipientMasked: masked,
+      reason: smsSent ? undefined : 'brevo_delivery_failed',
+    };
+  }
+
+  /**
    * Activa SMS y envía confirmación a PRO con móvil (o a un usuario concreto).
    * Idempotente: no reenvía si ya hubo confirmación enviada a ese móvil.
    */
