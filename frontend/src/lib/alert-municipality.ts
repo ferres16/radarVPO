@@ -75,19 +75,46 @@ export function extractMunicipalityFromAlertTitle(
     ),
     // "… situats al carrer X, 10-14, de Montgat"
     new RegExp(`\\b${located}\\s+.+?,\\s*de\\s+${place}$`, "i"),
-    new RegExp(`\\b${located}\\s+.+\\s+de\\s+${place}$`, "i"),
     new RegExp(`,\\s*${streetNum}\\s*,?\\s*de\\s+${place}$`, "i"),
     new RegExp(`,\\s*de\\s+${place}$`, "i"),
+    // No usar `\bde\s+…$` suelto (rompe “de venda … a MUNICIPI”).
     new RegExp(`\\bpromoguts?\\s+per\\s+.+\\s+a\\s+${place}$`, "i"),
     new RegExp(`\\bpromovidos?\\s+por\\s+.+\\s+en\\s+${place}$`, "i"),
     new RegExp(`\\ba\\s+${place}$`, "i"),
     new RegExp(`\\ben\\s+${place}$`, "i"),
   ];
 
+  const catalogSuffix = (() => {
+    const haystack = normalizeKey(text);
+    let best: (typeof CATALUNYA_MUNICIPALITIES)[number] | null = null;
+    for (const item of CATALUNYA_MUNICIPALITIES) {
+      const nameKey = normalizeKey(item.name);
+      if (nameKey.length < 4) continue;
+      if (haystack === nameKey || haystack.endsWith(` ${nameKey}`)) {
+        if (!best || nameKey.length > normalizeKey(best.name).length) {
+          best = item;
+        }
+      }
+    }
+    return best;
+  })();
+
   for (const pattern of patterns) {
     const match = text.match(pattern);
     const raw = match?.[1]?.trim().replace(/[.,;:]+$/, "");
     if (!raw || REJECTED.test(raw)) continue;
+
+    if (catalogSuffix) {
+      const capKey = normalizeKey(raw);
+      const nameKey = normalizeKey(catalogSuffix.name);
+      if (
+        capKey === nameKey ||
+        nameKey.endsWith(` ${capKey}`) ||
+        nameKey.endsWith(capKey)
+      ) {
+        return catalogSuffix.name;
+      }
+    }
 
     const fromCatalog = resolveMunicipalityLabel(raw);
     if (fromCatalog && !REJECTED.test(fromCatalog)) {
@@ -102,6 +129,7 @@ export function extractMunicipalityFromAlertTitle(
     if (titled && !REJECTED.test(titled)) return titled;
   }
 
+  if (catalogSuffix) return catalogSuffix.name;
   return null;
 }
 

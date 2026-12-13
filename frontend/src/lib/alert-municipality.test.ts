@@ -65,4 +65,10 @@ describe("alert municipality extraction", () => {
       "Montornès del Vallès",
     );
   });
+
+  it("keeps compound names like Tossa de Mar intact", () => {
+    expect(
+      extractMunicipalityFromAlertTitle("Habitatges situats a Tossa de Mar"),
+    ).toBe("Tossa de Mar");
+  });
 });

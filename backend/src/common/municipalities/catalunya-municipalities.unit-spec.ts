@@ -101,9 +101,9 @@ describe('municipality normalization', () => {
     expect(inferMunicipalityFromText(title).canonicalId).toBe(
       'montornes-del-valles',
     );
-    expect(
-      defaultProvinceForMunicipality('montornes-del-valles'),
-    ).toBe('Barcelona');
+    expect(defaultProvinceForMunicipality('montornes-del-valles')).toBe(
+      'Barcelona',
+    );
   });
 
   it('still prefers situats …, de Montgat over Metròpolis Barcelona', () => {
@@ -113,5 +113,22 @@ describe('municipality normalization', () => {
       'Montgat',
     );
     expect(inferMunicipalityFromText(title).canonicalName).toBe('Montgat');
+  });
+
+  it('keeps compound names like Tossa de Mar / Sant Pere de Ribes intact', () => {
+    expect(
+      extractMunicipalityFromAlertTitle('Habitatges situats a Tossa de Mar')
+        .canonicalName,
+    ).toBe('Tossa de Mar');
+    expect(
+      extractMunicipalityFromAlertTitle(
+        'Habitatges ubicats a Sant Pere de Ribes',
+      ).canonicalName,
+    ).toBe('Sant Pere de Ribes');
+    expect(
+      extractMunicipalityFromAlertTitle(
+        'Habitatges situats prop de Tossa de Mar',
+      ).canonicalName,
+    ).toBe('Tossa de Mar');
   });
 });

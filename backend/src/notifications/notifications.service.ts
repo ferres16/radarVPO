@@ -520,26 +520,23 @@ export class NotificationsService {
       if (PRO_SMS_KINDS.has(input.kind)) channels.push('sms');
       let municipality = input.municipality?.trim() || null;
       let province = input.province?.trim() || null;
-      let location = formatLocation({ municipality, province });
-      if (!location) {
+      if (!municipality) {
         const inferred = inferMunicipalityFromText(input.title);
         if (inferred.canonicalName) {
           municipality = inferred.canonicalName;
           province =
-            province ||
             defaultProvinceForMunicipality(
               inferred.canonicalId,
               inferred.canonicalName,
-            );
-          location = formatLocation({ municipality, province });
+            ) || province;
         }
-      } else if (municipality && !province) {
+      } else if (!province) {
         province = defaultProvinceForMunicipality(
           input.municipalityId,
           municipality,
         );
-        location = formatLocation({ municipality, province });
       }
+      const location = formatLocation({ municipality, province });
       const blockedReason =
         input.state === 'ready' && !location ? 'missing_location' : null;
       items.push({
@@ -1267,7 +1264,7 @@ export class NotificationsService {
       });
     }
 
-    const resolved = await this.resolveProLocation(promotion);
+    const resolved = this.resolveProLocation(promotion);
     const promotionWithLocation: ProAlertPromotion = {
       ...promotion,
       municipality: resolved.municipality ?? promotion.municipality,
@@ -1602,27 +1599,29 @@ export class NotificationsService {
   }
 
   /**
-   * Ubicación para copy PRO: BBDD primero; si falta, re-infiere del título y
-   * rellena provincia canónica. Persiste el backfill para desbloquear retries.
+   * Ubicación para copy PRO: BBDD primero; si falta municipio, re-infiere del
+   * título y rellena provincia canónica. Persiste el backfill para retries.
    */
-  private async resolveProLocation(
-    promotion: ProAlertPromotion,
-  ): Promise<{ location: string; municipality: string | null; province: string | null }> {
+  private resolveProLocation(promotion: ProAlertPromotion): {
+    location: string;
+    municipality: string | null;
+    province: string | null;
+  } {
     let municipality = promotion.municipality?.trim() || null;
     let province = promotion.province?.trim() || null;
-    let location = formatLocation({ municipality, province });
+    let municipalityId = promotion.municipalityId?.trim() || null;
 
-    if (!location) {
+    if (!municipality) {
       const inferred = inferMunicipalityFromText(promotion.title);
       if (inferred.canonicalName) {
         municipality = inferred.canonicalName;
-        province =
-          province ||
-          defaultProvinceForMunicipality(
-            inferred.canonicalId,
-            inferred.canonicalName,
-          );
-        location = formatLocation({ municipality, province });
+        municipalityId = inferred.canonicalId;
+        const inferredProvince = defaultProvinceForMunicipality(
+          inferred.canonicalId,
+          inferred.canonicalName,
+        );
+        // Municipio nuevo: preferir provincia canónica del inferido.
+        province = inferredProvince || province;
         void this.prisma.promotion
           .update({
             where: { id: promotion.id },
@@ -1636,12 +1635,8 @@ export class NotificationsService {
           })
           .catch(() => undefined);
       }
-    } else if (municipality && !province) {
-      province = defaultProvinceForMunicipality(
-        promotion.municipalityId,
-        municipality,
-      );
-      location = formatLocation({ municipality, province });
+    } else if (!province) {
+      province = defaultProvinceForMunicipality(municipalityId, municipality);
       if (province) {
         void this.prisma.promotion
           .update({
@@ -1652,6 +1647,7 @@ export class NotificationsService {
       }
     }
 
+    const location = formatLocation({ municipality, province });
     return { location, municipality, province };
   }
 
@@ -1660,7 +1656,7 @@ export class NotificationsService {
     kind: ProNotifyKind,
   ) {
     const title = shortenAlertTitle(promotion.title);
-    const { location } = await this.resolveProLocation(promotion);
+    const { location } = this.resolveProLocation(promotion);
     if (!location) {
       this.logger.warn(
         `PRO ${kind} skipped for ${promotion.id}: missing location`,
@@ -1809,7 +1805,7 @@ export class NotificationsService {
     };
     if (!promotion) return { ...empty, skipReason: 'not_found' };
 
-    const resolved = await this.resolveProLocation(promotion);
+    const resolved = this.resolveProLocation(promotion);
     const skipReason = await this.proEventSkipReason(
       {
         ...promotion,
@@ -1818,11 +1814,14 @@ export class NotificationsService {
       },
       kind,
     );
-    const copy = await this.buildProCopy({
-      ...promotion,
-      municipality: resolved.municipality,
-      province: resolved.province,
-    }, kind);
+    const copy = await this.buildProCopy(
+      {
+        ...promotion,
+        municipality: resolved.municipality,
+        province: resolved.province,
+      },
+      kind,
+    );
     const recipients = await this.countProRecipients(kind);
 
     if (!copy) {

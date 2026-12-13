@@ -449,8 +449,48 @@ function finalizeCandidate(rawValue: string): MunicipalityNormalization {
 
 const PLACE_NAME = "[A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\\s-]{1,80}";
 /** Números de portal / tramo típicos del Registre: 44-48, 10-14, 16/24… */
-const STREET_NUM =
-  '\\d{1,4}(?:\\s*[\\-/]\\s*\\d{1,4})?(?:\\s*(?:bis|BIS))?';
+const STREET_NUM = '\\d{1,4}(?:\\s*[\\-/]\\s*\\d{1,4})?(?:\\s*(?:bis|BIS))?';
+
+/** Catálogo más largo que termina el texto (evita “Mar” frente a “Tossa de Mar”). */
+function matchCatalogSuffix(text: string): CanonicalMunicipality | null {
+  const haystack = normalizeKey(text);
+  if (!haystack) return null;
+  let best: CanonicalMunicipality | null = null;
+  for (const item of CATALUNYA_MUNICIPALITIES) {
+    const nameKey = normalizeKey(item.name);
+    if (nameKey.length < 4) continue;
+    if (haystack === nameKey || haystack.endsWith(` ${nameKey}`)) {
+      if (!best || nameKey.length > normalizeKey(best.name).length) {
+        best = item;
+      }
+    }
+  }
+  return best;
+}
+
+function resolveCapturedPlace(
+  text: string,
+  captured: string,
+): MunicipalityNormalization {
+  const suffix = matchCatalogSuffix(text);
+  if (suffix) {
+    const capKey = normalizeKey(captured);
+    const nameKey = normalizeKey(suffix.name);
+    if (
+      capKey === nameKey ||
+      nameKey.endsWith(` ${capKey}`) ||
+      nameKey.endsWith(capKey)
+    ) {
+      return {
+        raw: captured,
+        canonicalId: suffix.id,
+        canonicalName: suffix.name,
+        needsReview: false,
+      };
+    }
+  }
+  return finalizeCandidate(captured);
+}
 
 /**
  * Extracción prioritaria para títulos de alerta del Registre:
@@ -477,11 +517,11 @@ export function extractMunicipalityFromAlertTitle(
     ),
     // "… situats al carrer Joanot Martorell, 10-14, de Montgat"
     new RegExp(`\\b${located}\\s+.+?,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
-    // Último "de MUNICIPI" tras el bloque de ubicación (fallback sin exigir coma)
-    new RegExp(`\\b${located}\\s+.+\\s+de\\s+(${PLACE_NAME})$`, 'i'),
     // Fin de título: ", 16-24 de Montornès del Vallès"
     new RegExp(`,\\s*${STREET_NUM}\\s*,?\\s*de\\s+(${PLACE_NAME})$`, 'i'),
     new RegExp(`,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
+    // No usar `\bde\s+(PLACE)$` suelto: en “de venda … a MUNICIPI” PLACE se come todo.
+    // “prop de Tossa de Mar” lo cubre matchCatalogSuffix al final.
     new RegExp(`\\bpromoguts?\\s+per\\s+.+\\s+a\\s+(${PLACE_NAME})$`, 'i'),
     new RegExp(`\\bpromovidos?\\s+por\\s+.+\\s+en\\s+(${PLACE_NAME})$`, 'i'),
     new RegExp(`\\ba\\s+(${PLACE_NAME})$`, 'i'),
@@ -496,8 +536,18 @@ export function extractMunicipalityFromAlertTitle(
     if (!value || isRejectedMunicipalityToken(value)) continue;
     // Evita capturar restos de dirección ("Joanot Martorell, 10-14") como municipio.
     if (looksLikeStreetOrNoise(value) || /\d/.test(value)) continue;
-    const finalized = finalizeCandidate(value);
+    const finalized = resolveCapturedPlace(text, value);
     if (finalized.canonicalName) return finalized;
+  }
+
+  const suffixOnly = matchCatalogSuffix(text);
+  if (suffixOnly) {
+    return {
+      raw: suffixOnly.name,
+      canonicalId: suffixOnly.id,
+      canonicalName: suffixOnly.name,
+      needsReview: false,
+    };
   }
 
   return {
@@ -651,7 +701,9 @@ export function inferMunicipalityFromText(
   text: string,
 ): MunicipalityNormalization {
   const fromTitle = extractMunicipalityFromAlertTitle(text);
-  if (fromTitle.canonicalId && fromTitle.canonicalName) {
+  // La extracción estructurada del título gana al scoring (evita sustituir un
+  // municipio fuera de catálogo por otro nombre que aparezca en el texto).
+  if (fromTitle.canonicalName) {
     return fromTitle;
   }
 
@@ -667,11 +719,6 @@ export function inferMunicipalityFromText(
       canonicalName: best.item.name,
       needsReview: false,
     };
-  }
-
-  // Si el patrón de título encontró un display desconocido, respétalo.
-  if (fromTitle.canonicalName) {
-    return fromTitle;
   }
 
   return {
