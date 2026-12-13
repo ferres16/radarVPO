@@ -451,15 +451,21 @@ const PLACE_NAME = "[A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíó�
 /** Números de portal / tramo típicos del Registre: 44-48, 10-14, 16/24… */
 const STREET_NUM = '\\d{1,4}(?:\\s*[\\-/]\\s*\\d{1,4})?(?:\\s*(?:bis|BIS))?';
 
-/** Catálogo más largo que termina el texto (evita “Mar” frente a “Tossa de Mar”). */
-function matchCatalogSuffix(text: string): CanonicalMunicipality | null {
-  const haystack = normalizeKey(text);
-  if (!haystack) return null;
+/**
+ * Amplía un fragmento capturado (“Mar”) al nombre de catálogo más largo que
+ * termina en ese fragmento (“Tossa de Mar”). No mira el final del documento
+ * completo (evita footers/direcciones en title+body del scraper).
+ */
+function expandCapturedViaCatalog(
+  captured: string,
+): CanonicalMunicipality | null {
+  const capKey = normalizeKey(captured);
+  if (!capKey) return null;
   let best: CanonicalMunicipality | null = null;
   for (const item of CATALUNYA_MUNICIPALITIES) {
     const nameKey = normalizeKey(item.name);
     if (nameKey.length < 4) continue;
-    if (haystack === nameKey || haystack.endsWith(` ${nameKey}`)) {
+    if (nameKey === capKey || nameKey.endsWith(` ${capKey}`)) {
       if (!best || nameKey.length > normalizeKey(best.name).length) {
         best = item;
       }
@@ -468,26 +474,15 @@ function matchCatalogSuffix(text: string): CanonicalMunicipality | null {
   return best;
 }
 
-function resolveCapturedPlace(
-  text: string,
-  captured: string,
-): MunicipalityNormalization {
-  const suffix = matchCatalogSuffix(text);
-  if (suffix) {
-    const capKey = normalizeKey(captured);
-    const nameKey = normalizeKey(suffix.name);
-    if (
-      capKey === nameKey ||
-      nameKey.endsWith(` ${capKey}`) ||
-      nameKey.endsWith(capKey)
-    ) {
-      return {
-        raw: captured,
-        canonicalId: suffix.id,
-        canonicalName: suffix.name,
-        needsReview: false,
-      };
-    }
+function resolveCapturedPlace(captured: string): MunicipalityNormalization {
+  const expanded = expandCapturedViaCatalog(captured);
+  if (expanded) {
+    return {
+      raw: captured,
+      canonicalId: expanded.id,
+      canonicalName: expanded.name,
+      needsReview: false,
+    };
   }
   return finalizeCandidate(captured);
 }
@@ -536,18 +531,8 @@ export function extractMunicipalityFromAlertTitle(
     if (!value || isRejectedMunicipalityToken(value)) continue;
     // Evita capturar restos de dirección ("Joanot Martorell, 10-14") como municipio.
     if (looksLikeStreetOrNoise(value) || /\d/.test(value)) continue;
-    const finalized = resolveCapturedPlace(text, value);
+    const finalized = resolveCapturedPlace(value);
     if (finalized.canonicalName) return finalized;
-  }
-
-  const suffixOnly = matchCatalogSuffix(text);
-  if (suffixOnly) {
-    return {
-      raw: suffixOnly.name,
-      canonicalId: suffixOnly.id,
-      canonicalName: suffixOnly.name,
-      needsReview: false,
-    };
   }
 
   return {
@@ -700,11 +685,19 @@ function scoreCatalogHits(text: string): ScoredMunicipalityHit[] {
 export function inferMunicipalityFromText(
   text: string,
 ): MunicipalityNormalization {
-  const fromTitle = extractMunicipalityFromAlertTitle(text);
-  // La extracción estructurada del título gana al scoring (evita sustituir un
-  // municipio fuera de catálogo por otro nombre que aparezca en el texto).
-  if (fromTitle.canonicalName) {
-    return fromTitle;
+  // El scraper pasa `title\nbody`. Los patrones anclan a fin de string ($),
+  // así que primero parseamos la primera línea (título) y solo después el blob.
+  const firstLine = (text.split(/\n/)[0] || text).trim();
+  const fromFirstLine = extractMunicipalityFromAlertTitle(firstLine);
+  if (fromFirstLine.canonicalName) {
+    return fromFirstLine;
+  }
+
+  const fromFull = extractMunicipalityFromAlertTitle(text);
+  // La extracción estructurada gana al scoring (no sustituir un municipio
+  // fuera de catálogo por otro nombre que aparezca en el texto).
+  if (fromFull.canonicalName) {
+    return fromFull;
   }
 
   const hits = scoreCatalogHits(text);

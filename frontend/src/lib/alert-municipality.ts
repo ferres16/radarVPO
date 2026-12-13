@@ -84,37 +84,24 @@ export function extractMunicipalityFromAlertTitle(
     new RegExp(`\\ben\\s+${place}$`, "i"),
   ];
 
-  const catalogSuffix = (() => {
-    const haystack = normalizeKey(text);
-    let best: (typeof CATALUNYA_MUNICIPALITIES)[number] | null = null;
-    for (const item of CATALUNYA_MUNICIPALITIES) {
-      const nameKey = normalizeKey(item.name);
-      if (nameKey.length < 4) continue;
-      if (haystack === nameKey || haystack.endsWith(` ${nameKey}`)) {
-        if (!best || nameKey.length > normalizeKey(best.name).length) {
-          best = item;
-        }
-      }
-    }
-    return best;
-  })();
-
   for (const pattern of patterns) {
     const match = text.match(pattern);
     const raw = match?.[1]?.trim().replace(/[.,;:]+$/, "");
     if (!raw || REJECTED.test(raw)) continue;
 
-    if (catalogSuffix) {
-      const capKey = normalizeKey(raw);
-      const nameKey = normalizeKey(catalogSuffix.name);
-      if (
-        capKey === nameKey ||
-        nameKey.endsWith(` ${capKey}`) ||
-        nameKey.endsWith(capKey)
-      ) {
-        return catalogSuffix.name;
+    // Amplía fragmento capturado al nombre de catálogo más largo (p. ej. Mar → Tossa de Mar).
+    const capKey = normalizeKey(raw);
+    let expanded: (typeof CATALUNYA_MUNICIPALITIES)[number] | null = null;
+    for (const item of CATALUNYA_MUNICIPALITIES) {
+      const nameKey = normalizeKey(item.name);
+      if (nameKey.length < 4) continue;
+      if (nameKey === capKey || nameKey.endsWith(` ${capKey}`)) {
+        if (!expanded || nameKey.length > normalizeKey(expanded.name).length) {
+          expanded = item;
+        }
       }
     }
+    if (expanded) return expanded.name;
 
     const fromCatalog = resolveMunicipalityLabel(raw);
     if (fromCatalog && !REJECTED.test(fromCatalog)) {
@@ -129,7 +116,6 @@ export function extractMunicipalityFromAlertTitle(
     if (titled && !REJECTED.test(titled)) return titled;
   }
 
-  if (catalogSuffix) return catalogSuffix.name;
   return null;
 }
 

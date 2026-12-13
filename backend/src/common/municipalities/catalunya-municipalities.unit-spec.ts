@@ -126,9 +126,17 @@ describe('municipality normalization', () => {
       ).canonicalName,
     ).toBe('Sant Pere de Ribes');
     expect(
-      extractMunicipalityFromAlertTitle(
-        'Habitatges situats prop de Tossa de Mar',
-      ).canonicalName,
+      inferMunicipalityFromText('Habitatges situats prop de Tossa de Mar')
+        .canonicalName,
     ).toBe('Tossa de Mar');
+  });
+
+  it('does not take a trailing footer town from title+body as the municipality', () => {
+    const blob = [
+      'Anunci situats al carrer Cal Cisó, 44-48 de Barcelona',
+      'Detalls del document.',
+      'Oficina en Girona. Contacte.',
+    ].join('\n');
+    expect(inferMunicipalityFromText(blob).canonicalName).toBe('Barcelona');
   });
 });

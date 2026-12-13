@@ -101,6 +101,8 @@ export class RegistreScraperService {
           rawText: true,
           status: true,
           manuallyRemovedAt: true,
+          municipality: true,
+          municipalityId: true,
           province: true,
         },
       });
@@ -227,10 +229,18 @@ export class RegistreScraperService {
             municipalityRaw: municipalityNorm.raw || undefined,
             municipalityId: municipalityNorm.canonicalId ?? undefined,
             municipalityNeedsReview: municipalityNorm.needsReview,
-            // Solo rellenar provincia vacía; no pisar un valor admin/manual.
-            province: existing.province
-              ? undefined
-              : (inferredProvince ?? undefined),
+            // Si el municipio cambia, alinear provincia; si no, solo rellenar vacío.
+            province: (() => {
+              const municipalityChanged =
+                Boolean(inferredMunicipality) &&
+                inferredMunicipality !== existing.municipality;
+              if (municipalityChanged) {
+                return inferredProvince ?? undefined;
+              }
+              return existing.province
+                ? undefined
+                : (inferredProvince ?? undefined);
+            })(),
             promoter: inferredPromoter ?? undefined,
             promotionType: inferredType,
             alertDetectedAt: alertDate,
