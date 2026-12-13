@@ -1,5 +1,6 @@
 import {
   cleanMunicipalityRaw,
+  defaultProvinceForMunicipality,
   extractMunicipalityFromAlertTitle,
   inferMunicipalityFromText,
   looksLikeStreetOrNoise,
@@ -79,5 +80,38 @@ describe('municipality normalization', () => {
 
   it('title-cases ALL CAPS municipality names', () => {
     expect(titleCaseMunicipality('TOSSA DE MAR')).toBe('Tossa de Mar');
+  });
+
+  it('extracts Barcelona from situats … 44-48 de Barcelona (no comma before de)', () => {
+    const title =
+      "Anunci Inici Procediment d'Adjudicació de 56 habitatges d'HPO en règim de lloguer situats al carrer Cal Cisó, 44-48 de Barcelona";
+    expect(extractMunicipalityFromAlertTitle(title).canonicalName).toBe(
+      'Barcelona',
+    );
+    expect(inferMunicipalityFromText(title).canonicalId).toBe('barcelona');
+    expect(defaultProvinceForMunicipality('barcelona')).toBe('Barcelona');
+  });
+
+  it('extracts Montornès del Vallès from ubicats … 16-24 de MUNICIPI', () => {
+    const title =
+      "Anunci Inici Procediment d'Adjudicació d'habitatges d'HPO en règim de lloguer ubicats al carrer Vallromanes, 16-24 de Montornès del Vallès";
+    expect(extractMunicipalityFromAlertTitle(title).canonicalName).toBe(
+      'Montornès del Vallès',
+    );
+    expect(inferMunicipalityFromText(title).canonicalId).toBe(
+      'montornes-del-valles',
+    );
+    expect(
+      defaultProvinceForMunicipality('montornes-del-valles'),
+    ).toBe('Barcelona');
+  });
+
+  it('still prefers situats …, de Montgat over Metròpolis Barcelona', () => {
+    const title =
+      "Anunci Inici Procediment d’Adjudicació d’habitatges d'HPO en règim de lloguer promoguts per Habitatge Metròpolis Barcelona, S.A., situats al carrer Joanot Martorell, 10-14, de Montgat";
+    expect(extractMunicipalityFromAlertTitle(title).canonicalName).toBe(
+      'Montgat',
+    );
+    expect(inferMunicipalityFromText(title).canonicalName).toBe('Montgat');
   });
 });

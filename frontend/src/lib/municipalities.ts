@@ -12,6 +12,16 @@ export type CanonicalMunicipality = {
 export const CATALUNYA_MUNICIPALITIES: CanonicalMunicipality[] = [
   { id: 'barcelona', name: 'Barcelona', aliases: ['bcn'] },
   { id: 'montgat', name: 'Montgat', aliases: ['a montgat'] },
+  {
+    id: 'montornes-del-valles',
+    name: 'Montornès del Vallès',
+    aliases: [
+      'montornes del valles',
+      'montornès del valles',
+      'montornes',
+      'montornès',
+    ],
+  },
   { id: 'reus', name: 'Reus', aliases: [] },
   { id: 'arenys-de-mar', name: 'Arenys de Mar', aliases: ['arenys'] },
   { id: 'sant-pere-de-ribes', name: 'Sant Pere de Ribes', aliases: ['sant pere ribes'] },

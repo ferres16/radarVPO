@@ -51,4 +51,18 @@ describe("alert municipality extraction", () => {
       "Montgat",
     );
   });
+
+  it("extracts Barcelona from situats … 44-48 de Barcelona (no comma before de)", () => {
+    const title =
+      "Anunci Inici Procediment d'Adjudicació de 56 habitatges d'HPO en règim de lloguer situats al carrer Cal Cisó, 44-48 de Barcelona";
+    expect(extractMunicipalityFromAlertTitle(title)).toBe("Barcelona");
+  });
+
+  it("extracts Montornès del Vallès from ubicats … 16-24 de MUNICIPI", () => {
+    const title =
+      "Anunci Inici Procediment d'Adjudicació d'habitatges d'HPO en règim de lloguer ubicats al carrer Vallromanes, 16-24 de Montornès del Vallès";
+    expect(extractMunicipalityFromAlertTitle(title)).toBe(
+      "Montornès del Vallès",
+    );
+  });
 });
