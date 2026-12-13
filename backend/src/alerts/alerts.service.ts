@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { SubscriptionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { extractMunicipalityFromAlertTitle } from '../common/municipalities/catalunya-municipalities';
+import {
+  defaultProvinceForMunicipality,
+  inferMunicipalityFromText,
+} from '../common/municipalities/catalunya-municipalities';
 import { withPromotionView } from '../common/promotion-view.util';
 import {
   AMENDMENT_TITLE_CONTAINS,
@@ -72,16 +75,29 @@ export class AlertsService {
     }
 
     const enriched = valid.map((alert) => {
-      const inferred = extractMunicipalityFromAlertTitle(alert.title);
+      const inferred = inferMunicipalityFromText(alert.title);
+      const municipalityChanged =
+        Boolean(inferred.canonicalName) &&
+        inferred.canonicalName !== alert.municipality;
       const municipality = inferred.canonicalName || alert.municipality || null;
-      const municipalityId =
-        inferred.canonicalId || alert.municipalityId || null;
+      const municipalityId = inferred.canonicalName
+        ? inferred.canonicalId
+        : alert.municipalityId || null;
+      const inferredProvince = defaultProvinceForMunicipality(
+        municipalityId,
+        municipality,
+      );
+      // Si el municipio cambia, refrescar provincia canónica; si no, solo rellenar vacío.
+      const province = municipalityChanged
+        ? inferredProvince || alert.province || null
+        : alert.province || inferredProvince;
 
       // Autocorregir en caliente si el scrape dejó el municipio vacío o en MAYÚSCULAS.
       if (
         inferred.canonicalName &&
         (alert.municipality !== inferred.canonicalName ||
-          alert.municipalityId !== municipalityId)
+          alert.municipalityId !== municipalityId ||
+          alert.province !== province)
       ) {
         void this.prisma.promotion
           .update({
@@ -91,6 +107,7 @@ export class AlertsService {
               municipalityId: inferred.canonicalId,
               municipalityRaw: inferred.raw || alert.municipalityRaw,
               municipalityNeedsReview: inferred.needsReview,
+              ...(province ? { province } : {}),
             },
           })
           .catch(() => undefined);
@@ -101,6 +118,7 @@ export class AlertsService {
         title: shortenAlertTitle(alert.title),
         municipality,
         municipalityId,
+        province,
         // Visitantes: listado visible, sin fechas aproximadas ni contadores.
         estimatedPublicationDate: showDates
           ? alert.estimatedPublicationDate

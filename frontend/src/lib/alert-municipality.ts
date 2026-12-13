@@ -63,20 +63,45 @@ export function extractMunicipalityFromAlertTitle(
 ): string | null {
   const text = shortenAlertTitle(title);
 
+  const place = "([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\\s-]{1,80})";
+  const located = "(?:situats?|ubicats?|situados?|ubicados?)";
+  const streetNum = "\\d{1,4}(?:\\s*[\\-/]\\s*\\d{1,4})?(?:\\s*(?:bis|BIS))?";
+
   const patterns = [
+    // "… situats/ubicats al carrer X, 44-48 de Barcelona" (coma opcional antes de de)
+    new RegExp(
+      `\\b${located}\\s+.+?,\\s*${streetNum}\\s*,?\\s*de\\s+${place}$`,
+      "i",
+    ),
     // "… situats al carrer X, 10-14, de Montgat"
-    /\bsituats?\s+.+?,\s*de\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /,\s*de\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\bpromoguts?\s+per\s+.+\s+a\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\bpromovidos?\s+por\s+.+\s+en\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\ba\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
-    /\ben\s+([A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\s-]{1,80})$/i,
+    new RegExp(`\\b${located}\\s+.+?,\\s*de\\s+${place}$`, "i"),
+    new RegExp(`,\\s*${streetNum}\\s*,?\\s*de\\s+${place}$`, "i"),
+    new RegExp(`,\\s*de\\s+${place}$`, "i"),
+    // No usar `\bde\s+…$` suelto (rompe “de venda … a MUNICIPI”).
+    new RegExp(`\\bpromoguts?\\s+per\\s+.+\\s+a\\s+${place}$`, "i"),
+    new RegExp(`\\bpromovidos?\\s+por\\s+.+\\s+en\\s+${place}$`, "i"),
+    new RegExp(`\\ba\\s+${place}$`, "i"),
+    new RegExp(`\\ben\\s+${place}$`, "i"),
   ];
 
   for (const pattern of patterns) {
     const match = text.match(pattern);
     const raw = match?.[1]?.trim().replace(/[.,;:]+$/, "");
     if (!raw || REJECTED.test(raw)) continue;
+
+    // Amplía fragmento capturado al nombre de catálogo más largo (p. ej. Mar → Tossa de Mar).
+    const capKey = normalizeKey(raw);
+    let expanded: (typeof CATALUNYA_MUNICIPALITIES)[number] | null = null;
+    for (const item of CATALUNYA_MUNICIPALITIES) {
+      const nameKey = normalizeKey(item.name);
+      if (nameKey.length < 4) continue;
+      if (nameKey === capKey || nameKey.endsWith(` ${capKey}`)) {
+        if (!expanded || nameKey.length > normalizeKey(expanded.name).length) {
+          expanded = item;
+        }
+      }
+    }
+    if (expanded) return expanded.name;
 
     const fromCatalog = resolveMunicipalityLabel(raw);
     if (fromCatalog && !REJECTED.test(fromCatalog)) {

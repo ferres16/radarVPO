@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PromotionType } from '@prisma/client';
 import * as cheerio from 'cheerio';
 import { PrismaService } from '../prisma/prisma.service';
-import { inferMunicipalityFromText } from '../common/municipalities/catalunya-municipalities';
+import {
+  defaultProvinceForMunicipality,
+  inferMunicipalityFromText,
+} from '../common/municipalities/catalunya-municipalities';
 import {
   isAlertCancellationNotice,
   isAmendmentPublication,
@@ -98,6 +101,9 @@ export class RegistreScraperService {
           rawText: true,
           status: true,
           manuallyRemovedAt: true,
+          municipality: true,
+          municipalityId: true,
+          province: true,
         },
       });
 
@@ -163,6 +169,10 @@ export class RegistreScraperService {
         `${entry.title}\n${rawText}`,
       );
       const inferredMunicipality = municipalityNorm.canonicalName;
+      const inferredProvince = defaultProvinceForMunicipality(
+        municipalityNorm.canonicalId,
+        inferredMunicipality,
+      );
       const inferredPromoter = this.inferPromoter(rawText);
       const inferredType = this.guessPromotionType(
         `${entry.title}\n${rawText}`,
@@ -179,6 +189,7 @@ export class RegistreScraperService {
             municipalityRaw: municipalityNorm.raw || undefined,
             municipalityId: municipalityNorm.canonicalId ?? undefined,
             municipalityNeedsReview: municipalityNorm.needsReview,
+            province: inferredProvince ?? undefined,
             promoter: inferredPromoter ?? undefined,
             sourceUrl: canonicalUrl,
             rawText,
@@ -218,6 +229,18 @@ export class RegistreScraperService {
             municipalityRaw: municipalityNorm.raw || undefined,
             municipalityId: municipalityNorm.canonicalId ?? undefined,
             municipalityNeedsReview: municipalityNorm.needsReview,
+            // Si el municipio cambia, alinear provincia; si no, solo rellenar vacío.
+            province: (() => {
+              const municipalityChanged =
+                Boolean(inferredMunicipality) &&
+                inferredMunicipality !== existing.municipality;
+              if (municipalityChanged) {
+                return inferredProvince ?? undefined;
+              }
+              return existing.province
+                ? undefined
+                : (inferredProvince ?? undefined);
+            })(),
             promoter: inferredPromoter ?? undefined,
             promotionType: inferredType,
             alertDetectedAt: alertDate,

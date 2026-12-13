@@ -93,6 +93,16 @@ export const CATALUNYA_MUNICIPALITIES: CanonicalMunicipality[] = [
   { id: 'martorell', name: 'Martorell', aliases: [] },
   { id: 'sitges', name: 'Sitges', aliases: [] },
   { id: 'montgat', name: 'Montgat', aliases: ['a montgat'] },
+  {
+    id: 'montornes-del-valles',
+    name: 'Montornès del Vallès',
+    aliases: [
+      'montornes del valles',
+      'montornès del valles',
+      'montornes',
+      'montornès',
+    ],
+  },
   { id: 'arenys-de-mar', name: 'Arenys de Mar', aliases: ['arenys'] },
   {
     id: 'sant-pere-de-ribes',
@@ -438,11 +448,50 @@ function finalizeCandidate(rawValue: string): MunicipalityNormalization {
 }
 
 const PLACE_NAME = "[A-ZÀ-ÜÁÉÍÓÚÑ][A-ZÀ-ÜÁÉÍÓÚÑa-zà-üáéíóúñ'\\s-]{1,80}";
+/** Números de portal / tramo típicos del Registre: 44-48, 10-14, 16/24… */
+const STREET_NUM = '\\d{1,4}(?:\\s*[\\-/]\\s*\\d{1,4})?(?:\\s*(?:bis|BIS))?';
+
+/**
+ * Amplía un fragmento capturado (“Mar”) al nombre de catálogo más largo que
+ * termina en ese fragmento (“Tossa de Mar”). No mira el final del documento
+ * completo (evita footers/direcciones en title+body del scraper).
+ */
+function expandCapturedViaCatalog(
+  captured: string,
+): CanonicalMunicipality | null {
+  const capKey = normalizeKey(captured);
+  if (!capKey) return null;
+  let best: CanonicalMunicipality | null = null;
+  for (const item of CATALUNYA_MUNICIPALITIES) {
+    const nameKey = normalizeKey(item.name);
+    if (nameKey.length < 4) continue;
+    if (nameKey === capKey || nameKey.endsWith(` ${capKey}`)) {
+      if (!best || nameKey.length > normalizeKey(best.name).length) {
+        best = item;
+      }
+    }
+  }
+  return best;
+}
+
+function resolveCapturedPlace(captured: string): MunicipalityNormalization {
+  const expanded = expandCapturedViaCatalog(captured);
+  if (expanded) {
+    return {
+      raw: captured,
+      canonicalId: expanded.id,
+      canonicalName: expanded.name,
+      needsReview: false,
+    };
+  }
+  return finalizeCandidate(captured);
+}
 
 /**
  * Extracción prioritaria para títulos de alerta del Registre:
  * "… promoguts per EMPRESA a MUNICIPI"
  * "… situats al carrer X, de MUNICIPI"
+ * "… situats/ubicats al carrer X, 44-48 de MUNICIPI" (sin coma antes de de)
  */
 export function extractMunicipalityFromAlertTitle(
   title: string,
@@ -453,10 +502,21 @@ export function extractMunicipalityFromAlertTitle(
     .replace(/\s+/g, ' ')
     .trim();
 
+  const located = '(?:situats?|ubicats?|situados?|ubicados?)';
+
   const patterns = [
-    // Dirección al final: "… situats al carrer Joanot Martorell, 10-14, de Montgat"
-    new RegExp(`\\bsituats?\\s+.+?,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
+    // "… situats/ubicats al carrer …, 44-48 de Barcelona" (coma opcional antes de de)
+    new RegExp(
+      `\\b${located}\\s+.+?,\\s*${STREET_NUM}\\s*,?\\s*de\\s+(${PLACE_NAME})$`,
+      'i',
+    ),
+    // "… situats al carrer Joanot Martorell, 10-14, de Montgat"
+    new RegExp(`\\b${located}\\s+.+?,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
+    // Fin de título: ", 16-24 de Montornès del Vallès"
+    new RegExp(`,\\s*${STREET_NUM}\\s*,?\\s*de\\s+(${PLACE_NAME})$`, 'i'),
     new RegExp(`,\\s*de\\s+(${PLACE_NAME})$`, 'i'),
+    // No usar `\bde\s+(PLACE)$` suelto: en “de venda … a MUNICIPI” PLACE se come todo.
+    // “prop de Tossa de Mar” lo cubre matchCatalogSuffix al final.
     new RegExp(`\\bpromoguts?\\s+per\\s+.+\\s+a\\s+(${PLACE_NAME})$`, 'i'),
     new RegExp(`\\bpromovidos?\\s+por\\s+.+\\s+en\\s+(${PLACE_NAME})$`, 'i'),
     new RegExp(`\\ba\\s+(${PLACE_NAME})$`, 'i'),
@@ -471,7 +531,7 @@ export function extractMunicipalityFromAlertTitle(
     if (!value || isRejectedMunicipalityToken(value)) continue;
     // Evita capturar restos de dirección ("Joanot Martorell, 10-14") como municipio.
     if (looksLikeStreetOrNoise(value) || /\d/.test(value)) continue;
-    const finalized = finalizeCandidate(value);
+    const finalized = resolveCapturedPlace(value);
     if (finalized.canonicalName) return finalized;
   }
 
@@ -482,6 +542,67 @@ export function extractMunicipalityFromAlertTitle(
     needsReview: true,
     reason: 'not_found',
   };
+}
+
+/** Provincia por defecto cuando el municipio es canónico y la fila no trae province. */
+export function defaultProvinceForMunicipality(
+  municipalityId: string | null | undefined,
+  municipalityName?: string | null,
+): string | null {
+  const id =
+    municipalityId?.trim() ||
+    normalizeMunicipality(municipalityName).canonicalId;
+  if (!id) return null;
+
+  // Subconjunto operativo: casi todos los del catálogo actual están en Barcelona.
+  // Ampliar cuando entren municipios de Girona / Lleida / Tarragona fuera de esta lista.
+  const tarragona = new Set([
+    'reus',
+    'tarragona',
+    'cambrils',
+    'salou',
+    'torredembarra',
+    'vendrell',
+    'calafell',
+    'cunit',
+    'valls',
+    'montblanc',
+    'constanti',
+    'altafulla',
+    'roquetes',
+    'deltebre',
+    'sant-carles-de-la-rapita',
+    'ampolla',
+    'hospitalet-de-infant',
+    'amposta',
+    'tortosa',
+    'vilallonga-del-camp',
+  ]);
+  const girona = new Set([
+    'girona',
+    'figueres',
+    'lloret-de-mar',
+    'blanes',
+    'palamos',
+    'sant-feliu-de-guixols',
+    'olot',
+    'banyoles',
+    'ripoll',
+    'puigcerda',
+    'tossa-de-mar',
+  ]);
+  const lleida = new Set([
+    'lleida',
+    'tremp',
+    'seu-durgell',
+    'balaguer',
+    'tarrega',
+  ]);
+
+  if (tarragona.has(id)) return 'Tarragona';
+  if (girona.has(id)) return 'Girona';
+  if (lleida.has(id)) return 'Lleida';
+  return 'Barcelona';
 }
 
 type ScoredMunicipalityHit = {
@@ -506,7 +627,7 @@ function scoreCatalogHits(text: string): ScoredMunicipalityHit[] {
   );
   const promoterStart = promoterMatch?.index ?? -1;
   const locationCue = haystack.search(
-    /\bsituats?\b|\bal\s+carrer\b|\bcalle\b|\bavinguda\b|\bmunicipi\b|\bmunicipio\b/,
+    /\b(?:situats?|ubicats?|situados?|ubicados?)\b|\bal\s+carrer\b|\bcalle\b|\bavinguda\b|\bmunicipi\b|\bmunicipio\b/,
   );
 
   const hits: ScoredMunicipalityHit[] = [];
@@ -527,7 +648,7 @@ function scoreCatalogHits(text: string): ScoredMunicipalityHit[] {
         score += 50;
       }
       if (
-        /\bsituats?\b/i.test(before) ||
+        /\b(?:situats?|ubicats?|situados?|ubicados?)\b/i.test(before) ||
         (locationCue >= 0 && index >= locationCue)
       ) {
         score += 40;
@@ -564,9 +685,19 @@ function scoreCatalogHits(text: string): ScoredMunicipalityHit[] {
 export function inferMunicipalityFromText(
   text: string,
 ): MunicipalityNormalization {
-  const fromTitle = extractMunicipalityFromAlertTitle(text);
-  if (fromTitle.canonicalId && fromTitle.canonicalName) {
-    return fromTitle;
+  // El scraper pasa `title\nbody`. Los patrones anclan a fin de string ($),
+  // así que primero parseamos la primera línea (título) y solo después el blob.
+  const firstLine = (text.split(/\n/)[0] || text).trim();
+  const fromFirstLine = extractMunicipalityFromAlertTitle(firstLine);
+  if (fromFirstLine.canonicalName) {
+    return fromFirstLine;
+  }
+
+  const fromFull = extractMunicipalityFromAlertTitle(text);
+  // La extracción estructurada gana al scoring (no sustituir un municipio
+  // fuera de catálogo por otro nombre que aparezca en el texto).
+  if (fromFull.canonicalName) {
+    return fromFull;
   }
 
   const hits = scoreCatalogHits(text);
@@ -581,11 +712,6 @@ export function inferMunicipalityFromText(
       canonicalName: best.item.name,
       needsReview: false,
     };
-  }
-
-  // Si el patrón de título encontró un display desconocido, respétalo.
-  if (fromTitle.canonicalName) {
-    return fromTitle;
   }
 
   return {

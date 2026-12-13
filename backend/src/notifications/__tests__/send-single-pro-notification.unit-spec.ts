@@ -5,6 +5,7 @@ function buildService(promotion: Record<string, unknown> | null) {
     promotion: {
       findUnique: jest.fn().mockResolvedValue(promotion),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
     },
     publishedPost: {
       findFirst: jest.fn().mockResolvedValue(null),
@@ -108,6 +109,8 @@ describe('NotificationsService.sendSingleProNotification', () => {
   it('reports a missing location and records it in delivery logs', async () => {
     const { service, prisma } = buildService({
       ...pendingAlert,
+      // Sin municipio en título ni en BBDD (evitar colas tipo "en …" / "a …").
+      title: "Propera adjudicació d'habitatges d'HPO (sense ubicació)",
       municipality: null,
       province: null,
     });
@@ -130,6 +133,46 @@ describe('NotificationsService.sendSingleProNotification', () => {
     expect(JSON.stringify(prisma.deliveryLog.create.mock.calls)).toContain(
       'pro_alert:new_alert:promo-1',
     );
+  });
+
+  it('recovers location from title when DB municipality/province are empty', async () => {
+    const title =
+      "Anunci Inici Procediment d'Adjudicació de 56 habitatges d'HPO en règim de lloguer situats al carrer Cal Cisó, 44-48 de Barcelona";
+    const { service, prisma } = buildService({
+      ...pendingAlert,
+      title,
+      municipality: null,
+      municipalityId: null,
+      province: null,
+    });
+    const broadcast = jest
+      .spyOn(
+        service as unknown as {
+          sendProBroadcast: (...args: unknown[]) => Promise<unknown>;
+        },
+        'sendProBroadcast',
+      )
+      .mockResolvedValue({
+        sent: 1,
+        channels: ['email'],
+        proUsers: 1,
+        emailsSent: 1,
+        smsSent: 0,
+        noCopy: false,
+      });
+
+    const result = await service.sendSingleProNotification(
+      'promo-1',
+      'new_alert',
+    );
+
+    expect(result).toMatchObject({ skipped: false, sent: 1 });
+    expect(broadcast).toHaveBeenCalled();
+    expect(prisma.promotion.update).toHaveBeenCalled();
+    const updatePayload = JSON.stringify(prisma.promotion.update.mock.calls);
+    expect(updatePayload).toContain('"municipality":"Barcelona"');
+    expect(updatePayload).toContain('"municipalityId":"barcelona"');
+    expect(updatePayload).toContain('"province":"Barcelona"');
   });
 
   it('logs and records when Brevo PRO alerts are disabled', async () => {
